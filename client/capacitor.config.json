@@ -1,0 +1,9 @@
+{
+  "appId": "com.dayo.roleplay",
+  "appName": "Project Dayo",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}

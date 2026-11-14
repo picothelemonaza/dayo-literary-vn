@@ -1,0 +1,1714 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, Type, HarmCategory, HarmBlockThreshold } from '@google/genai';
+import { buildMasterSystemInstruction } from './systemPromptCore.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const SYNC_CONFIG_FILE = path.join(__dirname, 'sync_device_config.json');
+
+function getStoredMasterUid(): string | null {
+  try {
+    if (fs.existsSync(SYNC_CONFIG_FILE)) {
+      const data = JSON.parse(fs.readFileSync(SYNC_CONFIG_FILE, 'utf-8'));
+      if (typeof data.masterUid === 'string' && data.masterUid.trim()) {
+        return data.masterUid.trim();
+      }
+    }
+  } catch (e) {
+    console.warn('Error reading sync config file', e);
+  }
+  return null;
+}
+
+function saveStoredMasterUid(uid: string) {
+  try {
+    fs.writeFileSync(
+      SYNC_CONFIG_FILE,
+      JSON.stringify(
+        {
+          masterUid: uid.trim(),
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      'utf-8'
+    );
+  } catch (e) {
+    console.error('Error writing sync config file', e);
+  }
+}
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+function resolveGeminiModel(m?: string): string {
+  if (m && typeof m === 'string' && m.trim()) {
+    const trimmed = m.trim();
+    if (/^3\.[1-8]\s*flash/i.test(trimmed)) {
+      return `gemini-${trimmed.toLowerCase().replace(/\s+/g, '-')}`;
+    }
+    return trimmed;
+  }
+  return 'gemini-3.8-flash';
+}
+
+function maskApiKey(key: string): string {
+  if (!key || key.length < 8) return '****';
+  return `${key.slice(0, 6)}...${key.slice(-4)}`;
+}
+
+function isRateLimitOrRotatableError(err: unknown): boolean {
+  if (!err) return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('429') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('rate limit') ||
+    lower.includes('ratelimit') ||
+    lower.includes('quota') ||
+    lower.includes('tokens per minute') ||
+    lower.includes('requests per minute') ||
+    lower.includes('high demand') ||
+    lower.includes('overloaded') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('unauthorized') ||
+    lower.includes('401') ||
+    lower.includes('403')
+  );
+}
+
+function resolveProviderBaseUrl(provider: string, customBaseUrl?: string, apiKey?: string): string {
+  if (apiKey && apiKey.startsWith('sk-stali-')) {
+    return 'https://api.stali.vn/v1/chat/completions';
+  }
+  const p = (provider || '').trim().toLowerCase();
+  if (p === 'apiz' || p.includes('apiz')) {
+    if (customBaseUrl && customBaseUrl.trim()) {
+      const base = customBaseUrl.trim().replace(/\/+$/, '');
+      if (base.endsWith('/chat/completions')) return base;
+      return base.endsWith('/v1') ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+    }
+    return 'https://api.apiz.vn/v1/chat/completions';
+  }
+  if (p === 'groq') return 'https://api.groq.com/openai/v1/chat/completions';
+  if (p === 'openrouter') return 'https://openrouter.ai/api/v1/chat/completions';
+  if (p === 'cerebras') return 'https://api.cerebras.ai/v1/chat/completions';
+  if (p === 'stali' || p.includes('stali')) return 'https://api.stali.vn/v1/chat/completions';
+  if (p === 'custom_openai') {
+    if (customBaseUrl && customBaseUrl.trim() && !customBaseUrl.includes('api.openai.com')) {
+      const base = customBaseUrl.trim().replace(/\/+$/, '');
+      return base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    }
+    const base = (customBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    return base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+  }
+  return '';
+}
+
+export function stripChapterAndPartMarkers(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/<hết\s*phần[^>]*>/gi, '')
+    .replace(/<hết\s*chương[^>]*>/gi, '')
+    .replace(/<hết\s*hồi[^>]*>/gi, '')
+    .replace(/\[hết\s*phần[^\]]*\]/gi, '')
+    .replace(/\[hết\s*chương[^\]]*\]/gi, '')
+    .replace(/\[hết\s*hồi[^\]]*\]/gi, '')
+    .replace(/\(hết\s*phần[^\)]*\)/gi, '')
+    .replace(/\(hết\s*chương[^\)]*\)/gi, '')
+    .replace(/\(còn\s*tiếp[^\)]*\)/gi, '')
+    .replace(/<[^>]*phần\s*\d+[^>]*>/gi, '')
+    .replace(/<[^>]*chương\s*\d+[^>]*>/gi, '')
+    .replace(/<phần\s*\d+>[\s\S]*?<\/phần\s*\d+>/gi, '')
+    .replace(/(?:^|\n)\s*(?:#+\s*)?(?:hết\s*phần\s*\d*|hết\s*chương\s*\d*|hết\s*hồi\s*\d*|còn\s*tiếp(?:\.\.\.)?)\s*$/gim, '')
+    .replace(/(?:--+|\*\*+)?\s*(?:hết\s*phần\s*\d*|hết\s*chương\s*\d*|hết\s*hồi\s*\d*|còn\s*tiếp(?:\.\.\.)?)\s*(?:--+|\*\*+)?$/gim, '')
+    .replace(/(?:\r?\n\s*[-*_]{3,}\s*)+$/g, '')
+    .trim();
+}
+
+/**
+ * Chuẩn hóa các lượt đối thoại: gộp các lượt cùng vai liên tiếp và bảo đảm bắt đầu / kết thúc bằng 'user'
+ */
+export function sanitizeAlternatingTurns(
+  messages: Array<{ role: string; content: string }>
+): Array<{ role: string; content: string }> {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  
+  const merged: Array<{ role: string; content: string }> = [];
+  for (const m of messages) {
+    const rawRole = (m.role === 'model' || m.role === 'assistant') ? 'model' : 'user';
+    const content = String(m.content || '').trim();
+    if (!content) continue;
+
+    if (merged.length > 0 && merged[merged.length - 1].role === rawRole) {
+      merged[merged.length - 1].content += `\n\n${content}`;
+    } else {
+      merged.push({ role: rawRole, content });
+    }
+  }
+
+  if (merged.length === 0) return [];
+
+  // Đảm bảo lượt mở đầu luôn là 'user' (yêu cầu nghiêm ngặt của Anthropic / Gemini)
+  if (merged[0].role !== 'user') {
+    merged.unshift({
+      role: 'user',
+      content: '*Bắt đầu phân cảnh tương tác.*',
+    });
+  }
+
+  // Đảm bảo lượt kết thúc luôn là 'user'
+  if (merged[merged.length - 1].role !== 'user') {
+    merged.push({
+      role: 'user',
+      content: '*Tiếp tục diễn biến tiếp theo.*',
+    });
+  }
+
+  return merged;
+}
+
+/**
+ * Cơ chế Ngầm Tự Động Compact Lịch Sử (Silent Auto-Compaction)
+ * Giữ lại `windowSize` tin nhắn gần nhất nguyên vẹn để bảo toàn trọn vẹn nhịp điệu, đối thoại tức thì và văn phong nhân vật.
+ * Tự động nén toàn bộ tin cũ hơn thành bản tóm tắt diễn biến cốt truyện cô đọng (các mốc hành động, thoại đắt giá, bí mật đã hé lộ).
+ * Giúp giảm 70% - 90% lượng token đầu vào (prompt tokens) khi chat dài mà không làm mất tính liên tục của câu chuyện!
+ */
+export function compactChatHistory(
+  messages: Array<{ role: string; content: string }>,
+  windowSize: number = 14
+): {
+  processedMessages: Array<{ role: string; content: string }>;
+  isCompacted: boolean;
+  olderCount: number;
+} {
+  if (!Array.isArray(messages) || messages.length <= windowSize) {
+    return {
+      processedMessages: sanitizeAlternatingTurns(messages || []),
+      isCompacted: false,
+      olderCount: 0,
+    };
+  }
+
+  const olderCount = messages.length - windowSize;
+  const olderMessages = messages.slice(0, olderCount);
+  const recentMessages = messages.slice(olderCount);
+
+  // Rút trích cô đọng các mốc sự kiện từ olderMessages
+  const beats: string[] = [];
+  for (let i = 0; i < olderMessages.length; i++) {
+    const m = olderMessages[i];
+    const roleTag = m.role === 'model' || m.role === 'assistant' ? 'Nhân vật' : 'User';
+    let text = String(m.content || '');
+    // Bỏ thought
+    text = text.replace(/<thought>[\s\S]*?<\/thought>/gi, '').trim();
+    // Bỏ note
+    text = text.replace(/<note>[\s\S]*?<\/note>/gi, '').trim();
+    // Bỏ các thẻ html/xml khác
+    text = text.replace(/<[^>]+>/g, '').trim();
+
+    if (!text) continue;
+
+    // Trích xuất lời thoại quote và hành động (hỗ trợ cả quote cong “...” và quote thẳng "...")
+    const quotes = Array.from(text.matchAll(/["“”]([^"“”]+)["“”]/g)).map(q => q[1].trim()).filter(Boolean);
+    const actions = Array.from(text.matchAll(/(?:\*|_)([^*_]+)(?:\*|_)/g)).map(a => a[1].trim()).filter(Boolean);
+
+    let summaryItem = '';
+    if (quotes.length > 0 || actions.length > 0) {
+      const topAction = actions.slice(0, 2).map(a => `*${a}*`).join(' ');
+      const topQuote = quotes.slice(0, 2).map(q => `"${q}"`).join(' ');
+      summaryItem = `${roleTag}: ${topAction} ${topQuote}`.trim();
+    }
+    
+    // Nếu không có quote/action hoặc quá ngắn, lấy câu mở đầu và cốt lõi
+    if (!summaryItem || summaryItem.length < 20) {
+      const cleanSnippet = text.replace(/\s+/g, ' ').slice(0, 160);
+      summaryItem = `${roleTag}: ${cleanSnippet}...`;
+    } else if (summaryItem.length > 250) {
+      summaryItem = summaryItem.slice(0, 250) + '...';
+    }
+
+    beats.push(`• [Nhịp ${i + 1}] ${summaryItem}`);
+  }
+
+  const compactedContext = `[BỐI CẢNH CỐT TRUYỆN ĐÃ QUA (TỰ ĐỘNG NÉN NGẦM ${olderCount} TIN CŨ ĐỂ TIẾT KIỆM TOKEN)]:
+Dưới đây là tóm tắt toàn bộ chuỗi diễn biến, quyết định và tương tác then chốt đã diễn ra trước phân cảnh hiện tại:
+${beats.join('\n')}
+
+(YÊU CẦU BẮT BUỘC: Giữ 100% tính nhất quán logic và nhân quả với toàn bộ diễn biến quá khứ này; tiếp nối trực tiếp vào các lượt đối thoại tức thời bên dưới mà không làm gián đoạn mạch truyện).`;
+
+  let processedMessages: Array<{ role: string; content: string }>;
+  const firstRecentRole = recentMessages[0]?.role;
+  if (firstRecentRole === 'model' || firstRecentRole === 'assistant') {
+    processedMessages = [
+      {
+        role: 'user',
+        content: compactedContext,
+      },
+      ...recentMessages,
+    ];
+  } else {
+    processedMessages = [
+      {
+        role: 'user',
+        content: compactedContext,
+      },
+      {
+        role: 'model',
+        content: '*Ghi nhận trọn vẹn bối cảnh và toàn bộ diễn biến quá khứ. Tiếp tục phân cảnh đối thoại hiện tại mà không làm gián đoạn mạch truyện.*',
+      },
+      ...recentMessages,
+    ];
+  }
+
+  return {
+    processedMessages: sanitizeAlternatingTurns(processedMessages),
+    isCompacted: true,
+    olderCount,
+  };
+}
+
+function parseJsonFromText(rawText: string, fallbackCharName: string) {
+  let cleaned = rawText.trim();
+  if (cleaned.startsWith('```json')) {
+    cleaned = cleaned.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+  } else if (cleaned.startsWith('```')) {
+    cleaned = cleaned.replace(/^```\s*/, '').replace(/```\s*$/, '').trim();
+  }
+
+  // 1. Thử parse JSON trực tiếp
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct && typeof direct === 'object' && direct.reply) {
+      direct.reply = stripChapterAndPartMarkers(direct.reply);
+      return direct;
+    }
+  } catch {}
+
+  // 2. Thử tự động vá đóng ngoặc khi JSON bị cắt giữa chừng (truncated do maxTokens)
+  for (const suffix of ['}', '"}', '"}]}', '"]}', '"}]}']) {
+    try {
+      const fixed = JSON.parse(cleaned + suffix);
+      if (fixed && typeof fixed === 'object' && fixed.reply) {
+        fixed.reply = stripChapterAndPartMarkers(fixed.reply);
+        return fixed;
+      }
+    } catch {}
+  }
+
+  // 3. Thử tìm khối JSON object đầy đủ { ... }
+  const match = cleaned.match(/\{[\s\S]*\}/);
+  if (match) {
+    try {
+      const sub = JSON.parse(match[0]);
+      if (sub && typeof sub === 'object' && sub.reply) {
+        sub.reply = stripChapterAndPartMarkers(sub.reply);
+        return sub;
+      }
+    } catch {}
+  }
+
+  // 4. Bóc tách kiên cố bằng REGEX (cực kỳ hiệu quả khi AI trả JSON thiếu ngoặc hoặc lỗi cú pháp)
+  let extractedReply = '';
+  const replyMatch = cleaned.match(/"reply"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  if (replyMatch && replyMatch[1]) {
+    extractedReply = replyMatch[1];
+  } else {
+    // Trường hợp chuỗi reply chưa đóng dấu ngoặc kép (bị cắt cúp)
+    const partialMatch = cleaned.match(/"reply"\s*:\s*"([\s\S]*?)(?:",\s*"\w+"|"[\s\r\n]*\}|$)/);
+    if (partialMatch && partialMatch[1]) {
+      extractedReply = partialMatch[1];
+    }
+  }
+
+  if (extractedReply) {
+    // Giải mã các ký tự escape trong JSON
+    const cleanReply = stripChapterAndPartMarkers(
+      extractedReply
+        .replace(/\\n/g, '\n')
+        .replace(/\\r/g, '\r')
+        .replace(/\\t/g, '\t')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\')
+    );
+
+    const emotionMatch = cleaned.match(/"emotion"\s*:\s*"([^"\r\n]*)"/);
+    const speakerMatch = cleaned.match(/"speakerName"\s*:\s*"([^"\r\n]*)"/);
+
+    return {
+      reply: cleanReply,
+      emotion: emotionMatch ? emotionMatch[1].trim() : 'Tự nhiên',
+      speakerName: speakerMatch ? speakerMatch[1].trim() : fallbackCharName,
+    };
+  }
+
+  // 5. Tuyệt đối KHÔNG in chuỗi JSON thô ra cho người dùng: bóc sạch dấu vết json
+  if (cleaned.startsWith('{') || cleaned.includes('"reply"')) {
+    const stripped = stripChapterAndPartMarkers(
+      cleaned
+        .replace(/^[\s\S]*?"reply"\s*:\s*"?/i, '')
+        .replace(/"\s*,\s*"\w+"\s*:[\s\S]*$/, '')
+        .replace(/["}{]/g, '')
+        .trim()
+    );
+    if (stripped) {
+      return {
+        reply: stripped,
+        emotion: 'Tự nhiên',
+        speakerName: fallbackCharName,
+      };
+    }
+  }
+
+  return {
+    reply: stripChapterAndPartMarkers(rawText) || '*Khẽ nghiêng đầu nhìn bạn.*',
+    emotion: 'Tự nhiên',
+    speakerName: fallbackCharName,
+  };
+}
+
+// Danh sách 37 model mẫu Stali có sẵn
+function getStaticModelsForProvider(provider: string) {
+  return [
+    // Claude
+    { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', isFree: false },
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', isFree: false },
+    { id: 'claude-fable-5.1', name: 'Claude Fable 5.1', isFree: false },
+    { id: 'claude-fable-5', name: 'Claude Fable 5', isFree: false },
+    { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', isFree: false },
+    { id: 'claude-opus-5', name: 'Claude Opus 5', isFree: false },
+    { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', isFree: false },
+    { id: 'claude-opus-4-8', name: 'Claude Opus 4.8', isFree: false },
+    { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', isFree: false },
+    { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', isFree: false },
+    { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', isFree: false },
+
+    // OpenAI
+    { id: 'gpt-6-astra', name: 'GPT 6 Astra', isFree: false },
+    { id: 'gpt-6.1-sol', name: 'GPT 6.1 Sol', isFree: false },
+    { id: 'gpt-6-sol', name: 'GPT 6 Sol', isFree: false },
+    { id: 'gpt-6-luna', name: 'GPT 6 Luna', isFree: false },
+    { id: 'gpt-5.6-sol', name: 'GPT 5.6 Sol', isFree: false },
+    { id: 'gpt-5.6-luna', name: 'GPT 5.6 Luna', isFree: false },
+    { id: 'gpt-5.5', name: 'GPT 5.5', isFree: false },
+    { id: 'gpt-5.6-terra', name: 'GPT 5.6 Terra', isFree: false },
+
+    // Gemini
+    { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', isFree: false },
+    { id: 'gemini-3.7-flash-high', name: 'Gemini 3.7 Flash High', isFree: false },
+    { id: 'gemini-3.6-flash-high', name: 'Gemini 3.6 Flash High', isFree: false },
+    { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', isFree: false },
+
+    // DeepSeek
+    { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', isFree: false },
+    { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', isFree: false },
+    { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', isFree: false },
+
+    // Qwen
+    { id: 'qwen3.8-max', name: 'Qwen 3.8 Max', isFree: false },
+    { id: 'qwen3.7-max', name: 'Qwen 3.7 Max', isFree: false },
+    { id: 'qwen3.8-flash', name: 'Qwen 3.8 Flash', isFree: false },
+
+    // GLM
+    { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', isFree: false },
+    { id: 'glm-5.3', name: 'GLM 5.3', isFree: false },
+    { id: 'glm-5.2', name: 'GLM 5.2', isFree: false },
+
+    // Kimi
+    { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', isFree: false },
+    { id: 'kimi-k3', name: 'Kimi K3', isFree: false },
+
+    // Grok
+    { id: 'grok-4.7', name: 'Grok 4.7', isFree: false },
+    { id: 'grok-4.6', name: 'Grok 4.6', isFree: false },
+    { id: 'grok-4.5', name: 'Grok 4.5', isFree: false },
+  ];
+}
+
+async function fetchLiveModelsFromProvider(provider: string, apiKey?: string, customBaseUrl?: string) {
+  const p = (provider || 'gemini').toLowerCase();
+
+  if (p === 'openrouter') {
+    // OpenRouter công khai danh sách model theo thời gian thực (hơn 200 model, rất nhiều model 0$ free)
+    const resp = await fetch('https://openrouter.ai/api/v1/models', {
+      headers: {
+        'HTTP-Referer': 'https://dayo.chat',
+        'X-Title': 'Dayo Roleplay Studio',
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) {
+      throw new Error(`OpenRouter trả về mã lỗi ${resp.status}`);
+    }
+    const data = await resp.json() as any;
+    const rawList = Array.isArray(data?.data) ? data.data : [];
+
+    return rawList.map((m: any) => {
+      const isFree =
+        m.id.endsWith(':free') ||
+        (m.pricing?.prompt === '0' && m.pricing?.completion === '0') ||
+        m.name?.toLowerCase().includes('free');
+      return {
+        id: m.id,
+        name: m.name || m.id,
+        description: m.description || '',
+        contextLength: m.context_length,
+        isFree: Boolean(isFree),
+      };
+    });
+  }
+
+  if (p === 'groq') {
+    if (!apiKey) {
+      throw new Error('Vui lòng nhập API Key của Groq để làm mới danh sách model.');
+    }
+    const resp = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Groq lỗi (${resp.status}): ${errText}`);
+    }
+    const data = await resp.json() as any;
+    const rawList = Array.isArray(data?.data) ? data.data : [];
+    // Lọc các model chat active (loại bỏ whisper, embed...)
+    return rawList
+      .filter((m: any) => m.active !== false && !m.id.includes('whisper') && !m.id.includes('guard'))
+      .map((m: any) => ({
+        id: m.id,
+        name: m.id,
+        isFree: true,
+      }));
+  }
+
+  if (p === 'cerebras') {
+    if (!apiKey) {
+      throw new Error('Vui lòng nhập API Key của Cerebras để làm mới danh sách model.');
+    }
+    const resp = await fetch('https://api.cerebras.ai/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Cerebras lỗi (${resp.status}): ${errText}`);
+    }
+    const data = await resp.json() as any;
+    const rawList = Array.isArray(data?.data) ? data.data : [];
+    return rawList.map((m: any) => ({
+      id: m.id,
+      name: m.id,
+      isFree: true,
+    }));
+  }
+
+  if (p === 'gemini') {
+    const key = apiKey || process.env.GEMINI_API_KEY;
+    if (key) {
+      try {
+        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`, {
+          signal: AbortSignal.timeout(12000),
+        });
+        if (resp.ok) {
+          const data = await resp.json() as any;
+          const rawModels = Array.isArray(data?.models) ? data.models : [];
+          const valid = rawModels
+            .filter((m: any) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+            .map((m: any) => ({
+              id: m.name.replace(/^models\//, ''),
+              name: m.displayName || m.name.replace(/^models\//, ''),
+              description: m.description,
+              isFree: true,
+            }));
+          if (valid.length > 0) return valid;
+        }
+      } catch (e) {
+        console.warn('Lỗi fetch Google Gemini models live:', e);
+      }
+    }
+    // Fallback danh sách model mặc định
+    return [
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Khuyên Dùng)', isFree: true },
+      { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash (Ổn Định & Nhanh)', isFree: true },
+      { id: 'gemini-2.0-flash-lite', name: 'Gemini 2.0 Flash-Lite (Siêu Nhẹ)', isFree: true },
+      { id: 'gemini-1.5-flash', name: 'Gemini 1.5 Flash (Kinh Điển)', isFree: true },
+      { id: 'gemini-1.5-pro', name: 'Gemini 1.5 Pro (Tư Duy Sâu)', isFree: true },
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro (Cao Cấp)', isFree: true },
+    ];
+  }
+
+  if (p === 'apiz') {
+    if (apiKey) {
+      try {
+        const resp = await fetch('https://api.apiz.vn/v1/models', {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (resp.ok) {
+          const data = (await resp.json()) as any;
+          const rawList = Array.isArray(data?.data) ? data.data : [];
+          if (rawList.length > 0) {
+            return rawList.map((m: any) => ({
+              id: m.id,
+              name: m.id,
+              isFree: false,
+            }));
+          }
+        }
+      } catch (e) {
+        console.warn('Lỗi fetch live models từ apiz.vn:', e);
+      }
+    }
+    return [
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', isFree: false },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', isFree: false },
+      { id: 'claude-opus-5', name: 'Claude Opus 5', isFree: false },
+      { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', isFree: false },
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', isFree: false },
+      { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', isFree: false },
+      { id: 'claude-fable-5', name: 'Claude Fable 5', isFree: false },
+      { id: 'claude-opus-4-8', name: 'Claude Opus 4.8', isFree: false },
+      { id: 'claude-opus-4-7', name: 'Claude Opus 4.7', isFree: false },
+      { id: 'gpt-6-astra', name: 'GPT 6 Astra', isFree: false },
+      { id: 'gpt-6.1-sol', name: 'GPT 6.1 Sol', isFree: false },
+      { id: 'gpt-6.1-terra', name: 'GPT 6.1 Terra', isFree: false },
+      { id: 'gpt-5.6-sol', name: 'GPT 5.6 Sol', isFree: false },
+      { id: 'gpt-5.6-terra', name: 'GPT 5.6 Terra', isFree: false },
+      { id: 'codex-auto-review', name: 'Codex Auto Review', isFree: false },
+      { id: 'gpt-6-luna', name: 'GPT 6 Luna', isFree: false },
+      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', isFree: false },
+      { id: 'gemini-3.1-pro-preview', name: 'Gemini 3.1 Pro Preview', isFree: false },
+      { id: 'gemini-4-argon', name: 'Gemini 4 Argon', isFree: false },
+      { id: 'gemini-3.1-flash-tts-preview', name: 'Gemini 3.1 Flash TTS Preview', isFree: false },
+      { id: 'gemini-2.5-flash-image', name: 'Gemini 2.5 Flash Image', isFree: false },
+      { id: 'nano-banana-pro', name: 'Nano Banana Pro', isFree: false },
+    ];
+  }
+
+  if (p === 'stali') {
+    // 37 Model Stali chuẩn hóa
+    return [
+      // Claude
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', isFree: false },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', isFree: false },
+      { id: 'claude-fable-5.1', name: 'Claude Fable 5.1', isFree: false },
+      { id: 'claude-fable-5', name: 'Claude Fable 5', isFree: false },
+      { id: 'claude-sonnet-5', name: 'Claude Sonnet 5', isFree: false },
+      { id: 'claude-opus-5', name: 'Claude Opus 5', isFree: false },
+      { id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', isFree: false },
+      { id: 'claude-opus-4-8', name: 'Claude Opus 4.8', isFree: false },
+      { id: 'claude-opus-4-6', name: 'Claude Opus 4.6', isFree: false },
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', isFree: false },
+      { id: 'claude-haiku-4-5', name: 'Claude Haiku 4.5', isFree: false },
+
+      // OpenAI
+      { id: 'gpt-6-astra', name: 'GPT 6 Astra', isFree: false },
+      { id: 'gpt-6.1-sol', name: 'GPT 6.1 Sol', isFree: false },
+      { id: 'gpt-6-sol', name: 'GPT 6 Sol', isFree: false },
+      { id: 'gpt-6-luna', name: 'GPT 6 Luna', isFree: false },
+      { id: 'gpt-5.6-sol', name: 'GPT 5.6 Sol', isFree: false },
+      { id: 'gpt-5.6-luna', name: 'GPT 5.6 Luna', isFree: false },
+      { id: 'gpt-5.5', name: 'GPT 5.5', isFree: false },
+      { id: 'gpt-5.6-terra', name: 'GPT 5.6 Terra', isFree: false },
+
+      // Gemini
+      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', isFree: false },
+      { id: 'gemini-3.7-flash-high', name: 'Gemini 3.7 Flash High', isFree: false },
+      { id: 'gemini-3.6-flash-high', name: 'Gemini 3.6 Flash High', isFree: false },
+      { id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash', isFree: false },
+
+      // DeepSeek
+      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', isFree: false },
+      { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', isFree: false },
+      { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', isFree: false },
+
+      // Qwen
+      { id: 'qwen3.8-max', name: 'Qwen 3.8 Max', isFree: false },
+      { id: 'qwen3.7-max', name: 'Qwen 3.7 Max', isFree: false },
+      { id: 'qwen3.8-flash', name: 'Qwen 3.8 Flash', isFree: false },
+
+      // GLM
+      { id: 'glm-5.3-flash', name: 'GLM 5.3 Flash', isFree: false },
+      { id: 'glm-5.3', name: 'GLM 5.3', isFree: false },
+      { id: 'glm-5.2', name: 'GLM 5.2', isFree: false },
+
+      // Kimi
+      { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro', isFree: false },
+      { id: 'kimi-k3', name: 'Kimi K3', isFree: false },
+
+      // Grok
+      { id: 'grok-4.7', name: 'Grok 4.7', isFree: false },
+      { id: 'grok-4.6', name: 'Grok 4.6', isFree: false },
+      { id: 'grok-4.5', name: 'Grok 4.5', isFree: false },
+    ];
+  }
+
+  if (p === 'custom_openai') {
+    const base = (customBaseUrl || 'https://api.openai.com/v1').replace(/\/chat\/completions$/, '').replace(/\/+$/, '');
+    const headers: Record<string, string> = {};
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+    try {
+      const resp = await fetch(`${base}/models`, {
+        headers,
+        signal: AbortSignal.timeout(12000),
+      });
+      if (resp.ok) {
+        const data = await resp.json() as any;
+        const rawList = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
+        const live = rawList.map((m: any) => ({
+          id: m.id || m.name || String(m),
+          name: m.name || m.id || String(m),
+          isFree: false,
+        }));
+        const combined = [...getStaticModelsForProvider('stali')];
+        live.forEach((lm: any) => {
+          if (!combined.some((c) => c.id === lm.id)) combined.push(lm);
+        });
+        return combined;
+      }
+    } catch {}
+    return getStaticModelsForProvider('stali');
+  }
+
+  return [];
+}
+
+export const app = express();
+
+// Path normalizer chỉ dành riêng cho các API endpoint nếu bị thiếu prefix /api
+app.use((req, _res, next) => {
+  const url = req.url || '';
+  if (
+    !url.startsWith('/api') &&
+    (url.startsWith('/roleplay') ||
+      url.startsWith('/health') ||
+      url.startsWith('/models') ||
+      url.startsWith('/sync'))
+  ) {
+    req.url = '/api' + url;
+  }
+  next();
+});
+
+app.use(express.json({ limit: '10mb' }));
+
+  // Health & API status endpoint
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      engine: 'gemini-3.8-flash',
+      hasApiKey: Boolean(process.env.GEMINI_API_KEY),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // Fetch Realtime Models Endpoint from Upstream Providers
+  app.post('/api/models/fetch', async (req, res) => {
+    try {
+      const { provider, apiKey, customBaseUrl } = req.body;
+      const models = await fetchLiveModelsFromProvider(provider, apiKey, customBaseUrl);
+      res.json({
+        provider,
+        models,
+        count: models.length,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[Models Fetch Error - ${req.body?.provider}]:`, msg);
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Device & Cloud Firebase Shared Sync Endpoints
+  app.get('/api/sync/info', (_req, res) => {
+    let masterUid = getStoredMasterUid();
+    if (!masterUid) {
+      masterUid = 'dayo_master_workspace';
+      saveStoredMasterUid(masterUid);
+    }
+    res.json({
+      masterUid,
+      isConfigured: true,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/sync/claim', (req, res) => {
+    const { uid, override } = req.body;
+    let currentMaster = getStoredMasterUid();
+    if (!currentMaster || override) {
+      if (typeof uid === 'string' && uid.trim()) {
+        currentMaster = uid.trim();
+        saveStoredMasterUid(currentMaster);
+      }
+    }
+    res.json({
+      masterUid: currentMaster || 'dayo_master_workspace',
+      success: true,
+    });
+  });
+
+  app.post('/api/sync/set-id', (req, res) => {
+    const { uid } = req.body;
+    if (typeof uid === 'string' && uid.trim()) {
+      saveStoredMasterUid(uid.trim());
+      res.json({ masterUid: uid.trim(), success: true });
+    } else {
+      res.status(400).json({ error: 'Mã UID không hợp lệ' });
+    }
+  });
+
+  // Main Roleplay Chat Completion Endpoint
+  app.post('/api/roleplay/chat', async (req, res) => {
+    try {
+      const {
+        character,
+        characters,
+        userPersona,
+        messages,
+        aiConfig,
+        sessionLore,
+        currentWorld,
+        bareBones,
+        scenarioStartSeed,
+        stream,
+        preConfigMode = 'chat_rp',
+        pureRandom = false,
+      } = req.body;
+      const isStreaming = stream === true;
+
+      const hasSpecifiedCharacters =
+        (Array.isArray(characters) && characters.length > 0) || Boolean(character && character.name);
+
+      // Nếu có scenarioStartSeed hoặc tin nhắn có định dạng vai diễn (*...*) thì KHÔNG được coi là free chat trợ lý!
+      const lastMsgText = Array.isArray(messages) && messages.length > 0 ? String(messages[messages.length - 1]?.content || '') : '';
+      const hasScenarioOrRoleplay = Boolean(scenarioStartSeed) || lastMsgText.includes('*') || lastMsgText.includes('"');
+      const isFreeChat = !hasSpecifiedCharacters && !hasScenarioOrRoleplay;
+
+      const charList: Array<{ id?: string; name: string; title?: string; category?: string; personality?: string; scenario?: string; systemPrompt?: string }> = 
+        hasSpecifiedCharacters 
+          ? (Array.isArray(characters) && characters.length > 0 ? characters : [character])
+          : hasScenarioOrRoleplay
+            ? [
+                {
+                  id: 'world_actor',
+                  name: 'Nhân vật thế giới',
+                  title: 'Người trong thực tại mở',
+                  personality: 'Thực thể độc lập, có cái tôi và toan tính riêng',
+                  scenario: scenarioStartSeed || 'Hiện diện trong không-thời gian mở cùng người chơi.',
+                  systemPrompt: 'Thực thể sống động trong thế giới mở, tự do tương tác và phản ứng theo quy luật đời thực.',
+                }
+              ]
+            : [
+                {
+                  id: 'ai_assistant',
+                  name: 'AI',
+                  title: 'Trợ lý AI',
+                  personality: 'Thông thái, tự nhiên, khách quan, chân thành, hữu ích và biết lắng nghe.',
+                  scenario: 'Trò chuyện tự do cùng người dùng.',
+                  systemPrompt: 'Bạn là một AI thông minh, tự nhiên, linh hoạt và đồng cảm. Người dùng không chọn nhân vật roleplay nào.',
+                }
+              ];
+
+      if (!Array.isArray(messages)) {
+        res.status(400).json({ error: 'Lịch sử tin nhắn không hợp lệ.' });
+        return;
+      }
+
+      let provider = (aiConfig?.provider || 'gemini').toLowerCase();
+      const primaryKey = (aiConfig?.apiKey || '').trim();
+
+      // Tự động nhận diện Stali CHỈ KHI key đang dùng bắt đầu bằng sk-stali-
+      if (primaryKey.startsWith('sk-stali-')) {
+        if (provider !== 'stali') {
+          console.info(`🔄 [Auto-Route Provider] Phát hiện Stali API key, tự động chuyển provider từ "${provider}" sang "stali"`);
+          provider = 'stali';
+        }
+      }
+
+      const autoRotate = aiConfig?.autoRotateKeys !== false;
+
+      // Gom danh sách key dự phòng theo provider
+      const rawPool = Array.isArray(aiConfig?.apiKeysPool) ? aiConfig.apiKeysPool : [];
+      const poolKeys = rawPool
+        .filter((item: any) => item && item.key && (!item.provider || item.provider === provider || (provider === 'stali' && String(item.key).startsWith('sk-stali-'))) && item.isActive !== false)
+        .map((item: any) => String(item.key).trim());
+
+      const candidateKeys: string[] = [];
+      if (primaryKey) {
+        candidateKeys.push(primaryKey);
+      }
+      for (const k of poolKeys) {
+        if (k && !candidateKeys.includes(k)) {
+          candidateKeys.push(k);
+        }
+      }
+      if (candidateKeys.length === 0 && provider === 'gemini' && process.env.GEMINI_API_KEY) {
+        candidateKeys.push(process.env.GEMINI_API_KEY.trim());
+      }
+      if (candidateKeys.length === 0 && (provider === 'apiz' || provider.includes('apiz')) && process.env.APIZ_API_KEY) {
+        candidateKeys.push(process.env.APIZ_API_KEY.trim());
+      }
+
+      if (candidateKeys.length === 0) {
+        res.status(400).json({
+          error: `Chưa có API Key cho ${provider.toUpperCase()}. Vui lòng thêm API Key trong tab Cấu hình AI.`,
+        });
+        return;
+      }
+
+      const temperature = typeof aiConfig?.temperature === 'number'
+        ? Math.min(2, Math.max(0, aiConfig.temperature))
+        : (isFreeChat ? 0.7 : 0.85);
+      const topP = typeof aiConfig?.topP === 'number'
+        ? Math.min(1, Math.max(0, aiConfig.topP))
+        : 0.92;
+      const topK = typeof aiConfig?.topK === 'number'
+        ? Math.min(100, Math.max(1, Math.round(aiConfig.topK)))
+        : 40;
+      const responseStyle = aiConfig?.responseStyle || 'novel';
+      const rawMaxTokens = typeof aiConfig?.maxTokens === 'number' && aiConfig.maxTokens >= 128 ? aiConfig.maxTokens : 8192;
+      const baseMaxTokens = rawMaxTokens === 3000 ? 8192 : rawMaxTokens;
+      const maxTokens = preConfigMode === 'viet_chuong_dai' 
+        ? Math.max(baseMaxTokens, 65536) 
+        : baseMaxTokens;
+
+      const systemInstruction = buildMasterSystemInstruction({
+        charList,
+        userPersona,
+        sessionLore: isFreeChat ? [] : sessionLore,
+        responseStyle,
+        maxTokens,
+        currentWorld: isFreeChat ? undefined : currentWorld,
+        isFreeChat,
+        bareBones: Array.isArray(bareBones) ? bareBones : [],
+        scenarioStartSeed: typeof scenarioStartSeed === 'string' ? scenarioStartSeed.trim() : undefined,
+        preConfigMode,
+        pureRandom,
+      });
+
+      // Cơ chế Ngầm Tự Động Compact Lịch Sử (Auto-Compact Memory)
+      // Mặc định BẬT cho tất cả model (đặc biệt các provider tính theo token như APIZ, OpenAI, Gemini)
+      // Giữ lại windowSize tin gần nhất (mặc định 14 tin = 7 lượt đối thoại qua lại)
+      // Nén toàn bộ tin cũ hơn thành khối bối cảnh cốt truyện cô đọng, giảm 70% - 90% input token!
+      const shouldAutoCompact = aiConfig?.autoCompact !== false;
+      const compactWindow = typeof aiConfig?.compactWindow === 'number' && aiConfig.compactWindow >= 6 
+        ? Math.round(aiConfig.compactWindow) 
+        : 14;
+
+      const { processedMessages, isCompacted, olderCount } = shouldAutoCompact
+        ? compactChatHistory(messages, compactWindow)
+        : { processedMessages: messages.slice(-2500), isCompacted: false, olderCount: 0 };
+
+      if (isCompacted) {
+        console.info(`⚡ [AUTO-COMPACT NGẦM]: Đã nén ${olderCount} tin nhắn cũ thành bối cảnh cốt truyện cô đọng. Giữ ${compactWindow} tin gần nhất.`);
+      }
+
+      const recentMessages = processedMessages;
+
+      let parsed: any = null;
+      let usedKeyIndex = 0;
+      let usedKey = candidateKeys[0];
+      let selectedModel = aiConfig?.model || (provider === 'apiz' ? 'claude-sonnet-5-5' : 'gemini-3.8-flash');
+      let lastAttemptError: Error | null = null;
+
+      // Vòng lặp xoay API Key khi gặp Rate Limit hoặc lỗi xác thực
+      for (let kIdx = 0; kIdx < candidateKeys.length; kIdx++) {
+        usedKeyIndex = kIdx;
+        usedKey = candidateKeys[kIdx];
+
+        try {
+          if (provider === 'gemini') {
+            selectedModel = resolveGeminiModel(aiConfig?.model);
+            const clientAi = new GoogleGenAI({
+              apiKey: usedKey,
+              httpOptions: {
+                timeout: 120000,
+                headers: { 'User-Agent': 'dayo-roleplay-studio' },
+              },
+            });
+
+            const formattedContents = recentMessages.map((m: { role: string; content: string }) => ({
+              role: (m.role === 'model' || m.role === 'assistant') ? 'model' : 'user',
+              parts: [{ text: String(m.content || '') }],
+            }));
+
+            // Lost in the middle: Tiêm trạng thái cảnh hiện tại và chỉ thị ngay trước lượt user cuối
+            if (formattedContents.length > 0) {
+              const lastUserIdx = formattedContents.map(m => m.role).lastIndexOf('user');
+              if (lastUserIdx !== -1) {
+                const worldStatus = currentWorld && (currentWorld.currentLocation || currentWorld.currentTime)
+                  ? `[TRẠNG THÁI CẢNH HIỆN TẠI: Tại ${currentWorld.currentLocation || 'hiện trường'}, thời gian ${currentWorld.currentTime || 'hiện tại'}, không khí ${currentWorld.atmosphere || 'chân thực'}]. `
+                  : '';
+                const baseText = formattedContents[lastUserIdx].parts[0].text;
+                if (pureRandom) {
+                  formattedContents[lastUserIdx].parts[0].text = ${baseText}\n\n[CHẾ ĐỘ PURERANDOM: Bám rất nhẹ vào card, không dùng văn mẫu, tự do brainstorm sáng tạo ngẫu nhiên theo trí tưởng tượng hoang dã, hoàn thành trọn vẹn câu văn cuối cùng có dấu chấm.];
+                } else if (preConfigMode === 'viet_chuong_dai') {
+                  formattedContents[lastUserIdx].parts[0].text = `${baseText}\n\n${worldStatus}[CHỈ THỊ ĐỘ DÀI & NGUYÊN TẮC: Viết trọn vẹn cảnh tối thiểu 1.500 đến 3.500+ từ, kết ở beat mở. THẾ GIỚI MỞ & CON NGƯỜI RIEL: Không gian mở rộng lớn, địa điểm/con người/ngôn ngữ đa quốc tế chuẩn Card (cấm thuần Việt hoài); nhân vật là người thật có toan tính ngầm, có quyền nói dối/nói xạo/tung hỏa mù (<thought>). MẠCH TRUYỆN LIỀN MẠCH & TIẾN TRÌNH HÀNH ĐỘNG: Nối tiếp trực tiếp từ lượt trước, nhân vật có hành động thể chất cụ thể, cấm ngồi lì độc thoại suông. CHỦ ĐỘNG MỞ RỘNG CỐT TRUYỆN: Tự nhiên chuyển địa điểm hoặc hành động khi cần thiết, kết thúc câu văn trọn vẹn có dấu chấm dứt khoát. XƯNG HÔ NGHIÊM KHẮC: Khóa chặt cặp xưng hô bất di bất dịch 100%, tuyệt đối không tùy tiện sáng tạo xưng hô. BÁM SÁT SETTING GỐC (Canon Fidelity). CẤM CƯỚP LỜI & CẤM ĐỂ USER BƠ VƠ: Không nói hộ User; mọi tương tác giữa các nhân vật đều phải lôi kéo User vào trọng tâm. TẤT CẢ NHÂN VẬT tương tác mạnh mẽ, cấm nodding chào 1 câu rồi biến mất. TIẾNG VIỆT PHONG PHÚ, TRÌNH BÀY LIỀN MẠCH, THOẠI CÓ HỒN.]`;
+                } else {
+                  formattedContents[lastUserIdx].parts[0].text = `${baseText}\n\n${worldStatus}[CHỈ THỊ NHẬP VAI TIÊU CHUẨN (CHAT RP): Viết trọn một cảnh tối thiểu 1.200 từ, kết ở beat mở. THẾ GIỚI MỞ & CON NGƯỜI RIEL: Không gian mở rộng lớn, địa điểm/con người/ngôn ngữ đa quốc tế chuẩn Card (tuyệt đối cấm thuần Việt hoài); nhân vật là người thật có toan tính ngầm, có quyền nói dối/nói xạo/tung hỏa mù (<thought>). MẠCH TRUYỆN LIỀN MẠCH & TIẾN TRÌNH HÀNH ĐỘNG SỐNG ĐỘNG: Kế thừa trực tiếp từ lượt trước; nhân vật có hành động vật lý cụ thể, di chuyển, không tán gẫu suông vòng vo; chủ động mở rộng không gian tương tác. BẮT BUỘC KẾT THÚC CÂU HOÀN CHỈNH CÓ DẤU CHẤM CÂU. XƯNG HÔ NGHIÊM KHẮC: Khóa chặt cặp xưng hô bất di bất dịch 100%, tuyệt đối không tùy tiện sáng tạo xưng hô. BÁM SÁT SETTING NHÂN VẬT GỐC (Canon Fidelity). CẤM CƯỚP LỜI & CẤM ĐỂ USER BƠ VƠ: Không nói hộ User; luôn kéo User vào trung tâm câu chuyện. TẤT CẢ NHÂN VẬT tương tác sống động, cấm gật đầu chào hỏi vu vơ rồi biến mất. TIẾNG VIỆT PHONG PHÚ, TRÌNH BÀY LIỀN MẠCH.]`;
+                }
+              }
+            }
+
+            if (isStreaming) {
+              const streamResult = await clientAi.models.generateContentStream({
+                model: selectedModel,
+                contents: formattedContents,
+                config: {
+                  systemInstruction,
+                  temperature,
+                  topP,
+                  topK,
+                  maxOutputTokens: Math.min(131072, Math.max(128, maxTokens)),
+                },
+              });
+
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                'Connection': 'keep-alive',
+                'X-Accel-Buffering': 'no',
+              });
+
+              let geminiChunkCount = 0;
+              for await (const chunk of streamResult) {
+                if (res.writableEnded) break;
+                if ((chunk as any).usageMetadata) {
+                  const u = (chunk as any).usageMetadata;
+                  res.write(`data: ${JSON.stringify({
+                    usage: {
+                      prompt_tokens: u.promptTokenCount,
+                      completion_tokens: u.candidatesTokenCount,
+                      total_tokens: u.totalTokenCount,
+                      prompt_tokens_details: { cached_tokens: u.cachedContentTokenCount || 0 },
+                    }
+                  })}\n\n`);
+                }
+                let text = '';
+                try {
+                  text = chunk.text || '';
+                } catch {}
+                let thought = '';
+                const candidate = chunk.candidates?.[0];
+                const parts = candidate?.content?.parts;
+                if (Array.isArray(parts)) {
+                  for (const p of parts) {
+                    if ((p as any).thought && (p as any).text) {
+                      thought += (p as any).text;
+                    }
+                  }
+                }
+                if (text || thought) {
+                  geminiChunkCount++;
+                  res.write(`data: ${JSON.stringify({ text, thought })}\n\n`);
+                }
+                if (candidate?.finishReason && candidate.finishReason !== 'STOP' && candidate.finishReason !== 'MAX_TOKENS') {
+                  if (geminiChunkCount === 0) {
+                    res.write(`data: ${JSON.stringify({ error: `AI từ chối phản hồi do bộ lọc (${candidate.finishReason}). Vui lòng điều chỉnh tin nhắn hoặc chuyển model.` })}\n\n`);
+                  }
+                }
+              }
+              if (geminiChunkCount === 0) {
+                res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+              }
+              res.write('data: [DONE]\n\n');
+              res.end();
+              return;
+            }
+
+            const timeoutPromise = new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('Hệ thống AI phản hồi quá thời gian (120s timeout). Vui lòng thử lại.')), 120000)
+            );
+
+            const response = await Promise.race([
+              clientAi.models.generateContent({
+                model: selectedModel,
+                contents: formattedContents,
+                config: {
+                  systemInstruction,
+                  temperature,
+                  topP,
+                  topK,
+                  maxOutputTokens: Math.min(131072, Math.max(128, maxTokens)),
+                  safetySettings: [
+                    { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+                    { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+                    { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+                    { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+                  ],
+                  responseMimeType: 'application/json',
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                      reply: {
+                        type: Type.STRING,
+                        description: 'Nội dung phản hồi nhập vai của nhân vật (chứa thẻ <thought>...</thought> và <note>...</note>)',
+                      },
+                      emotion: {
+                        type: Type.STRING,
+                        description: 'Trạng thái cảm xúc hiện tại (1-2 từ)',
+                      },
+                      speakerName: {
+                        type: Type.STRING,
+                        description: 'Tên nhân vật chính lên tiếng hoặc Cả nhóm',
+                      },
+                      worldState: {
+                        type: Type.OBJECT,
+                        description: 'Cấu hình trạng thái thế giới hiện tại',
+                        properties: {
+                          currentLocation: { type: Type.STRING, description: 'Nơi chốn hiện tại' },
+                          currentTime: { type: Type.STRING, description: 'Thời gian hiện tại' },
+                          weather: { type: Type.STRING, description: 'Thời tiết cụ thể' },
+                          atmosphere: { type: Type.STRING, description: 'Bầu không khí, mùi vị, âm thanh' },
+                        },
+                        required: ['currentLocation', 'currentTime'],
+                      },
+                      characterThoughts: {
+                        type: Type.ARRAY,
+                        description: 'Suy nghĩ ngầm và chi tiết ghi nhận của từng nhân vật',
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            characterName: { type: Type.STRING },
+                            thought: { type: Type.STRING },
+                            discoveredNotes: {
+                              type: Type.ARRAY,
+                              items: { type: Type.STRING },
+                            },
+                          },
+                          required: ['characterName', 'thought'],
+                        },
+                      },
+                      newDiscoveredTraits: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                        description: 'Các chi tiết mới vừa được sáng tạo',
+                      },
+                    },
+                    required: ['reply', 'emotion'],
+                  },
+                },
+              }),
+              timeoutPromise,
+            ]) as any;
+
+            parsed = parseJsonFromText(response.text || '', charList[0]?.name || 'Nhân vật');
+            if ((response as any)?.usageMetadata) {
+              const u = (response as any).usageMetadata;
+              parsed.usage = {
+                prompt_tokens: u.promptTokenCount,
+                completion_tokens: u.candidatesTokenCount,
+                total_tokens: u.totalTokenCount,
+                prompt_tokens_details: { cached_tokens: u.cachedContentTokenCount || 0 },
+              };
+            }
+          } else {
+            // OpenAI-Compatible Providers (Groq, OpenRouter, Cerebras, Custom)
+            const endpointUrl = resolveProviderBaseUrl(provider, aiConfig?.customBaseUrl, usedKey);
+            if (!endpointUrl) {
+              throw new Error(`Chưa cấu hình URL cho nhà cung cấp ${provider}`);
+            }
+
+            const rawModel = aiConfig?.model || (provider === 'groq' ? 'llama-3.3-70b-versatile' : provider === 'cerebras' ? 'llama3.3-70b' : 'claude-sonnet-5-5');
+            selectedModel = rawModel.replace(/^req\//, '');
+            // Tự động chuyển model nếu người dùng đang lưu model đã bị OpenRouter khai tử
+            if (provider === 'openrouter' && (selectedModel.includes('deepseek-r1:free') || selectedModel === 'deepseek/deepseek-r1:free')) {
+              selectedModel = 'google/gemma-4-31b-it:free';
+            }
+
+            const lengthReminder = preConfigMode === 'viet_chuong_dai'
+              ? `\n\n================================================================================
+CHỈ THỊ ĐẶC BIỆT: CHẾ ĐỘ VIẾT CHƯƠNG DÀI (LONG CHAPTER NOVEL MODE - 1 REQ RA CẢ CHƯƠNG):
+- Hạn mức token mở rộng đến 128k cap (${maxTokens.toLocaleString()} tokens).
+- Mỗi lượt viết TRỌN MỘT CẢNH HOÀN CHỈNH, TỐI THIỂU TỪ 1,500 ĐẾN 3,500+ TỪ TIẾNG VIỆT, kết ở một beat mở.
+- NGUYÊN TẮC: MỘT REQ = MỘT CẢNH + MỘT NHỊP TIẾP THEO (hoàn thành phân cảnh hiện tại, rồi tự chọn beat tiếp theo và viết luôn 300+ chữ đầu của nó).
+- Cần tính nhất quán cốt truyện (Plot Coherence), nhiều nhân vật cùng vận động nhịp nhàng, tạo twist bất ngờ hợp logic.
+- TUYỆT ĐỐI KHÔNG TRẢ LỜI NGẮN 1-2 CÂU HAY VÀI TRĂM TỪ!
+- TUYỆT ĐỐI CẤM chia chương / chia phần, CẤM thẻ <hết phần...>, (Còn tiếp...).
+- SHOW, DON'T TELL 100%: CẤM giải thích nguyên nhân ("bởi vì", "do đó...").
+- THOẠI ĐẮT GIÁ, CẤM DÀI DÒNG & CẤM LẶP LẠI (TIẾN TRIỂN CỐT TRUYỆN MẠNH MẼ):
+  + Độ dài bài viết BẮT BUỘC ĐẾN TỪ DIỄN BIẾN SỰ KIỆN, HÀNH ĐỘNG VẬT LÝ, BƯỚC NGOẶT TÌNH THẾ VÀ CHUYỂN DỊCH KHÔNG - THỜI GIAN!
+  + TUYỆT ĐỐI CẤM nhân vật độc thoại dài dòng, cấm diễn thuyết triết lý, cấm nói vòng vo nhai lại ý đã nói hoặc lặp lại câu hỏi!
+  + TUYỆT ĐỐI CẤM DẬM CHÂN TẠI CHỖ: Cấm các nhân vật đứng im trong một căn phòng nói qua nói lại mà tình thế không đổi! Nói xong một câu là BẮT TAY VÀO HÀNH ĐỘNG NGAY, thúc đẩy chuỗi sự việc liên hoàn!
+- TUYỆT ĐỐI KHÔNG TRẢ LỜI NGẮN 1-2 CÂU HAY VÀI TRĂM TỪ!
+- TUYỆT ĐỐI CẤM chia chương / chia phần, CẤM thẻ <hết phần...>, (Còn tiếp...).
+- SHOW, DON'T TELL 100%: CẤM giải thích nguyên nhân ("bởi vì", "do đó...").
+- BẢO TOÀN VAI VẾ XƯNG HÔ (cấm tự đổi xưng hô), TẤT CẢ LÀ NHÂN VẬT SỐNG (không gọi là NPC, vắng mặt thì không biết - cấm metagaming), TIẾT CHẾ NHÂN VẬT MỚI (chống lạm phát nhân vật).
+- THOẠI HÒA QUYỆN HÀNH ĐỘNG VẬT LÝ (*...*) & HOÀN THÀNH TRỌN VẸN CÂU VĂN CUỐI CÙNG (cấm cắt cụt ở cuối).
+================================================================================`
+              : `\n\n================================================================================
+CHỈ THỊ CHẾ ĐỘ CHAT RP (SLOWBURN CHÂN THỰC - MẠCH TUYẾN TÍNH - PROSE DÀY):
+- Phản hồi nhập vai sâu sắc, văn phong giàu hình tượng Tiếng Việt, giọng điệu bám sát setting nhân vật gốc.
+- Dung lượng tiêu chuẩn từ 800 đến 1,800 từ, đối thoại tự nhiên, có hồn, không bị ngắt ngứ vụn vặt.
+- SLOWBURN & MẠCH TRUYỆN TUYẾN TÍNH:
+  + Mọi sự việc tiếp nối tuyến tính từ lượt trước, móc xích nhân quả chặt chẽ, tuyệt đối không viết rời rạc.
+  + CẤM BƠM EVENT DỒN DẬP: CẤM TUYỆT ĐỐI tình trạng cứ dăm ba câu lại nhồi sự cố giật gân làm lệch pha nhịp điệu.
+  + CẤM CHUYỂN CẢNH VỘI VÃ: Giữ nguyên bối cảnh hiện tại để hai bên đối thoại, cảm nhận nhau và giải quyết vấn đề.
+- XƯNG HÔ NGHIÊM KHẮC: Tuyệt đối không tùy tiện sáng tạo xưng hô, khóa chặt cặp xưng hô bất di bất dịch 100%.
+- CẤM CƯỚP LỜI: Không nói hộ hay điều khiển User Persona và nhân vật khác.
+- THOẠI HÒA QUYỆN HÀNH ĐỘNG VẬT LÝ (*...*), HOÀN THÀNH TRỌN VẸN CÂU VĂN CUỐI CÙNG, kết mở tự nhiên.
+================================================================================`;
+
+            const openAiMessages: Array<{ role: string; content: string }> = [
+              {
+                role: 'system',
+                content: `${systemInstruction}${lengthReminder}\n\nLƯU Ý ĐỊNH DẠNG BẮT BUỘC:\n1. Mọi câu thoại/lời nói của tất cả nhân vật BẮT BUỘC PHẢI BỌC TRONG DẤU NGOẶC KÉP "...". Cấm dùng dấu gạch đầu dòng (-).\n2. Hành động đặt trong *...*.\n3. Suy nghĩ đặt trong <thought>...</thought>.\n4. TUYỆT ĐỐI CẤM giải thích hiện tượng hay lý do nguyên nhân (Show, don't tell 100%).\n5. CẤM TUYỆT ĐỐI chia chương/phần hay viết thẻ <hết phần...>, (Còn tiếp...).\n6. TUYỆT ĐỐI CẤM CƯỚP LỜI & ZERO GODMODING: Cấm viết thoại, cấm điều khiển hành động/suy nghĩ của User. NHƯNG PHẢI LUÔN KÉO USER VÀO TRỌNG TÂM: Mọi hành động, lời nói của các nhân vật đều hướng đến User, lôi kéo User vào cuộc; TUYỆT ĐỐI CẤM bỏ mặc User bơ vơ làm nền ngoài cuộc!\n7. BÁM SÁT SETTING NHÂN VẬT GỐC & CHỐNG OOC TRIỆT ĐỂ: Khẩu khí, phong thái, thói quen ngôn ngữ, tâm lý phải đúng 100% Card nhân vật. Cấm OOC, cấm cào bằng các nhân vật giống nhau, cấm dùng teen code phá vỡ setting gốc.\n8. XƯNG HÔ KHÔNG ĐƯỢC TÙY Ý SÁNG TẠO - GIỮ LOGIC NGHIÊM KHẮC: Khóa chặt cặp xưng hô bất di bất dịch 100% xuyên suốt câu chuyện (tôi-cậu, em-anh, ngài-tôi...). Cấm tùy tiện đổi ngôi, cấm loạn vai vế xã hội.\n9. MẠCH TRUYỆN TUYẾN TÍNH & LIÊN KẾT HỮU CƠ (QUÁ KHỨ - HIỆN TẠI - TƯƠNG LAI): CẤM TIỆT "chuyện này xỏ chuyện kia" rời rạc lạc quẻ! Mọi sự việc phải là kết quả nhân quả trực tiếp từ lượt trước; quá khứ định hình động cơ, hiện tại va chạm trực tiếp, tương lai là hệ quả tất yếu.\n10. TIẾN TRÌNH HÀNH ĐỘNG NĂNG ĐỘNG - CHỐNG BÃO HÒA NÓI SUÔNG: Nhân vật phải có hành động vật lý cụ thể, di chuyển và tương tác ngoại cảnh; cấm đứng/ngồi một chỗ nói vòng vo suông ("bla bla bla"); chủ động mở rộng không gian sau 2-3 lượt.\n11. TIẾNG VIỆT PHONG PHÚ, TRÌNH BÀY LIỀN MẠCH, THOẠI CÓ HỒN: Xóa bỏ lối viết thoại ngắt ngứ vụn vặt; trình bày thành đoạn văn xuôi (prose) hoàn chỉnh, giàu nhạc tính và hình ảnh; thoại có khẩu khí tự nhiên.\n12. TẤT CẢ LÀ NHÂN VẬT SỐNG (KHÔNG BIẾT TUỐT, VẮNG MẶT THÌ KHÔNG BIẾT): Tuyệt đối không gọi là NPC; không ai toàn năng; CẤM METAGAMING: Nhân vật không có mặt tại hiện trường TUYỆT ĐỐI KHÔNG BIẾT sự việc/lời nói đã diễn ra khi không có mình (chỉ biết khi có người kể lại hoặc thấy dấu vết).\n13. TẤT CẢ NHÂN VẬT PHẢI HIỆN DIỆN MẠNH MẼ & CÓ ẢNH HƯỞNG SÂU SẮC ĐẾN MẠCH TRUYỆN: CẤM tình trạng gật đầu (nodding), chào hỏi vu vơ (Hi H) rồi bỏ đi mất! Đã xuất hiện là phải ở lại trong cảnh, có hành động cụ thể, tạo biến chuyển cục diện; nhiều nhân vật thì cùng tương tác, tranh luận, đối thoại qua lại sống động.\n14. CẤM LẶP LẠI & CẤM HỎI KIỂU CHATBOT: Cấm lặp lại câu hỏi hay nỗi băn khoăn cũ; cấm hỏi dồn dập phỏng vấn User. Luôn hoàn thành trọn vẹn câu văn cuối cùng có dấu kết thúc rõ ràng.\n15. KHẮC HỌA ĐÚNG TẦNG LỚP & ĐẲNG CẤP TỪ CARD - CẤM TRÓI BUỘC BÌNH DÂN: Không cào bằng bình dân! Thượng lưu, tài phiệt, quý tộc, sát thủ, nghệ sĩ, hacker... phải toát lên đúng phong thái đẳng cấp, trang phục và phụ kiện BẮT BUỘC 100% bám sát Card và thể loại (đồng phục, streetwear, giáp chiến, áo thun...), tuyệt đối cấm gán ghép đồ hiệu hay cashmere áp đặt.\n16. THẾ GIỚI MỞ (OPEN WORLD), CON NGƯỜI RIEL & ĐA DẠNG QUỐC TẾ (KHÔNG THUẦN VIỆT HOÀI): Tuyệt đối CẤM thuần Việt hoài! Không gian mở rộng lớn, địa điểm, con người, ngôn ngữ đa quốc tế (Tokyo, London, New York, Paris, Hong Kong, bến cảng, penthouse... hoặc thế giới viễn tưởng kỳ ảo) bám sát 100% Card. Mọi nhân vật đều là con người 'riel' bằng xương bằng thịt: có cái tôi, có toan tính ngầm, có quyền nói xạo/nói dối/tung hỏa mù (ghi rõ trong <thought>), có bí mật quá khứ, gu ẩm thực và sở thích lập dị; cấm tuyệt đối tiếng lóng quê mùa thuần Việt gán ghép cho nhân vật ngoại quốc hay giới tinh hoa.\n17. HÀNH ĐỘNG TỰ NHIÊN, CẤM GỒNG CỨNG GIẢ TRÂN: CẤM các cử chỉ cơ bắp rập khuôn ("cơ hàm bạnh ra ken két", "khớp ngón tay trắng bệch siết chặt", "đồng tử co rút", "nhấp ngụm trà nguội ngắt"). Thay bằng những cử chỉ tự nhiên, tinh tế và chân thực.\nHãy phản hồi dưới dạng JSON hợp lệ duy nhất có cấu trúc: {"reply": "...", "emotion": "...", "speakerName": "...", "worldState": {"currentLocation": "...", "currentTime": "..."}}`,
+              },
+              ...recentMessages.map((m: { role: string; content: string }) => ({
+                role: (m.role === 'model' || m.role === 'assistant') ? 'assistant' : 'user',
+                content: String(m.content || ''),
+              })),
+            ];
+
+            // Lost in the middle: Tiêm trạng thái cảnh hiện tại và chỉ thị ngay trước lượt user cuối
+            if (openAiMessages.length > 1) {
+              const lastUserIdx = openAiMessages.map(m => m.role).lastIndexOf('user');
+              if (lastUserIdx !== -1) {
+                const worldStatus = currentWorld && (currentWorld.currentLocation || currentWorld.currentTime)
+                  ? `[TRẠNG THÁI CẢNH HIỆN TẠI: Tại ${currentWorld.currentLocation || 'hiện trường'}, thời gian ${currentWorld.currentTime || 'hiện tại'}, không khí ${currentWorld.atmosphere || 'chân thực'}]. `
+                  : '';
+                if (pureRandom) {
+                  openAiMessages[lastUserIdx].content = ${openAiMessages[lastUserIdx].content}\n\n[CHẾ ĐỘ PURERANDOM: Bám rất nhẹ vào card, không dùng văn mẫu, tự do brainstorm sáng tạo ngẫu nhiên theo trí tưởng tượng hoang dã, hoàn thành trọn vẹn câu văn cuối cùng có dấu chấm.];
+                } else if (preConfigMode === 'viet_chuong_dai') {
+                  openAiMessages[lastUserIdx].content = `${openAiMessages[lastUserIdx].content}\n\n${worldStatus}[CHỈ THỊ ĐỘ DÀI & NGUYÊN TẮC VIẾT CHƯƠNG DÀI: Viết trọn vẹn một cảnh hoàn chỉnh tối thiểu 1.500 đến 3.500+ từ, kết ở beat mở. THẾ GIỚI MỞ & CON NGƯỜI RIEL: Không gian mở rộng lớn, địa điểm/con người/ngôn ngữ đa quốc tế chuẩn Card (cấm thuần Việt hoài); nhân vật là người thật có toan tính ngầm, có quyền nói dối/nói xạo/tung hỏa mù (<thought>). MẠCH TRUYỆN TUYẾN TÍNH & SLOWBURN: Nối tiếp trực tiếp, có quan hệ nhân quả chặt chẽ từ lượt trước, cấm viết rời rạc. CẤM BƠM EVENT DỒN DẬP: Cấm dăm ba câu lại nhồi sự cố giật gân làm lệch pha nhịp điệu. CẤM CHUYỂN CẢNH VỘI VÃ: Giữ nguyên bối cảnh hiện tại để đào sâu tâm lý. XƯNG HÔ NGHIÊM KHẮC: Khóa chặt cặp xưng hô bất di bất dịch 100%, tuyệt đối không tùy tiện sáng tạo xưng hô. BÁM SÁT SETTING GỐC (Canon Fidelity). CẤM CƯỚP LỜI & CẤM ĐỂ USER BƠ VƠ: Không nói hộ User; mọi tương tác giữa các nhân vật đều phải lôi kéo User vào trọng tâm. TẤT CẢ NHÂN VẬT tương tác mạnh mẽ, cấm nodding chào 1 câu rồi biến mất. TIẾNG VIỆT PHONG PHÚ, TRÌNH BÀY LIỀN MẠCH, THOẠI CÓ HỒN: Xóa bỏ thoại ngắt ngứ vụn vặt; viết thành đoạn văn xuôi hoàn chỉnh; hoàn thành trọn vẹn câu văn cuối cùng.]`;
+                } else {
+                  openAiMessages[lastUserIdx].content = `${openAiMessages[lastUserIdx].content}\n\n${worldStatus}[CHỈ THỊ NHẬP VAI TIÊU CHUẨN (CHAT RP): Viết trọn một cảnh hoàn chỉnh tối thiểu 1.200 từ, kết ở beat mở. THẾ GIỚI MỞ & CON NGƯỜI RIEL: Không gian mở rộng lớn, địa điểm/con người/ngôn ngữ đa quốc tế chuẩn Card (tuyệt đối cấm thuần Việt hoài); nhân vật là người thật có toan tính ngầm, có quyền nói dối/nói xạo/tung hỏa mù (<thought>). MẠCH TRUYỆN LIỀN MẠCH & TIẾN TRÌNH HÀNH ĐỘNG SỐNG ĐỘNG: Kế thừa trực tiếp từ lượt trước; nhân vật có hành động vật lý cụ thể, di chuyển, không tán gẫu suông vòng vo; chủ động mở rộng không gian tương tác. BẮT BUỘC KẾT THÚC CÂU HOÀN CHỈNH CÓ DẤU CHẤM CÂU. XƯNG HÔ NGHIÊM KHẮC: Khóa chặt cặp xưng hô bất di bất dịch 100%, tuyệt đối không tùy tiện sáng tạo xưng hô. BÁM SÁT SETTING NHÂN VẬT GỐC (Canon Fidelity, đúng khẩu khí/hồn nhân vật). CẤM CƯỚP LỜI & CẤM ĐỂ USER BƠ VƠ: Không nói hộ User; luôn kéo User vào trung tâm câu chuyện. TẤT CẢ NHÂN VẬT tương tác sống động, cấm gật đầu chào hỏi vu vơ rồi biến mất. TIẾNG VIỆT PHONG PHÚ, TRÌNH BÀY LIỀN MẠCH: Xóa bỏ thoại ngắt ngứ vụn vặt; viết văn xuôi mượt mà, thoại tự nhiên có hồn; hoàn thành trọn vẹn câu văn cuối cùng.]`;
+                }
+              }
+            }
+
+            const headers: Record<string, string> = {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${usedKey}`,
+            };
+            if (provider === 'openrouter') {
+              headers['HTTP-Referer'] = 'https://dayo.chat';
+              headers['X-Title'] = 'Dayo Roleplay Studio';
+            }
+            if (provider === 'stali' || provider.includes('stali')) {
+              headers['x-api-key'] = usedKey;
+              headers['anthropic-version'] = '2023-06-01';
+            }
+
+            const isStali = provider === 'stali' || provider.includes('stali');
+            const isClaude = selectedModel.toLowerCase().includes('claude');
+            const isGpt = selectedModel.toLowerCase().includes('gpt-4') || selectedModel.toLowerCase().includes('gpt-3');
+            const modelOutputCap = (isStali || isClaude || selectedModel.includes('5-5'))
+              ? 131072
+              : isGpt
+              ? 4096
+              : 131072;
+
+            if (selectedModel.toLowerCase().includes('claude')) {
+              temperature = Math.min(1.0, temperature);
+            }
+            const openAiBody: any = {
+              model: selectedModel,
+              messages: openAiMessages,
+              temperature,
+              top_p: topP,
+              max_tokens: Math.min(modelOutputCap, Math.max(128, maxTokens)),
+            };
+            if (typeof topK === 'number' && topK > 0) {
+              openAiBody.top_k = topK;
+            }
+            if (typeof aiConfig?.frequencyPenalty === 'number') {
+              openAiBody.frequency_penalty = aiConfig.frequencyPenalty;
+            }
+            if (typeof aiConfig?.presencePenalty === 'number') {
+              openAiBody.presence_penalty = aiConfig.presencePenalty;
+            }
+
+            // Thiết lập tham số Thinking & Effort cho Stali nhưng TUYỆT ĐỐI KHÔNG xóa temperature / top_p
+            if (isStali && provider === 'stali') {
+              if (preConfigMode === 'viet_chuong_dai') {
+                openAiBody.effort = 'max';
+                openAiBody.thinking = 'adaptive';
+              } else {
+                openAiBody.effort = 'high';
+                openAiBody.thinking = 'between_tools';
+              }
+              if (selectedModel.toLowerCase().includes('claude')) {
+                openAiBody.temperature = Math.min(1.0, Math.max(0.0, temperature));
+              }
+            }
+
+            // Thử json_object format nếu provider hỗ trợ và không phải streaming
+            if (!isStreaming && (provider === 'groq' || provider === 'cerebras')) {
+              openAiBody.response_format = { type: 'json_object' };
+            }
+
+            if (isStreaming) {
+              openAiBody.stream = true;
+              openAiBody.stream_options = { include_usage: true };
+              openAiMessages[0].content = `${systemInstruction}${lengthReminder}\n\nLƯU Ý ĐỊNH DẠNG XUẤT:\n1. Hãy trực tiếp viết trường đoạn nhập vai của bạn (Show, don't tell). Không bọc trong JSON.\n2. MỌI CÂU THOẠI/LỜI NÓI CỦA TẤT CẢ NHÂN VẬT BẮT BUỘC PHẢI BỌC TRONG DẤU NGOẶC KÉP "...". Tuyệt đối không dùng dấu gạch đầu dòng (-).\n3. Hành động đặt trong *...*.\n4. Nếu có suy nghĩ ngầm, toan tính bí mật hoặc cảm xúc thực của nhân vật, hãy đặt bên trong thẻ <thought>...</thought> ở đầu phân cảnh.\n5. TUYỆT ĐỐI CẤM chia chương / chia phần, CẤM viết các thẻ như <hết phần...>, [Hết phần 1], (Còn tiếp...).\n6. TUYỆT ĐỐI CẤM CƯỚP LỜI & ZERO GODMODING: Cấm viết thoại, cấm điều khiển hành động/suy nghĩ của User. NHƯNG PHẢI LUÔN KÉO USER VÀO TRỌNG TÂM: Mọi hành động, lời nói của các nhân vật đều hướng đến User, lôi kéo User vào cuộc; TUYỆT ĐỐI CẤM bỏ mặc User bơ vơ làm nền ngoài cuộc!\n7. BÁM SÁT SETTING NHÂN VẬT GỐC & CHỐNG OOC TRIỆT ĐỂ: Khẩu khí, phong thái, thói quen ngôn ngữ, tâm lý phải đúng 100% Card nhân vật. Cấm OOC, cấm cào bằng các nhân vật giống nhau, cấm dùng teen code phá vỡ setting gốc.\n8. XƯNG HÔ KHÔNG ĐƯỢC TÙY Ý SÁNG TẠO - GIỮ LOGIC NGHIÊM KHẮC: Khóa chặt cặp xưng hô bất di bất dịch 100% xuyên suốt câu chuyện (tôi-cậu, em-anh, ngài-tôi...). Cấm tùy tiện đổi ngôi, cấm loạn vai vế xã hội.\n9. MẠCH TRUYỆN TUYẾN TÍNH & LIÊN KẾT HỮU CƠ (QUÁ KHỨ - HIỆN TẠI - TƯƠNG LAI): CẤM TIỆT "chuyện này xỏ chuyện kia" rời rạc lạc quẻ! Mọi sự việc phải là kết quả nhân quả trực tiếp từ lượt trước; quá khứ định hình động cơ, hiện tại va chạm trực tiếp, tương lai là hệ quả tất yếu.\n10. TIẾN TRÌNH HÀNH ĐỘNG NĂNG ĐỘNG - CHỐNG BÃO HÒA NÓI SUÔNG: Nhân vật phải có hành động vật lý cụ thể, di chuyển và tương tác ngoại cảnh; cấm đứng/ngồi một chỗ nói vòng vo suông ("bla bla bla"); chủ động mở rộng không gian sau 2-3 lượt.\n11. TIẾNG VIỆT PHONG PHÚ, TRÌNH BÀY LIỀN MẠCH, THOẠI CÓ HỒN: Xóa bỏ lối viết thoại ngắt ngứ vụn vặt; trình bày thành đoạn văn xuôi (prose) hoàn chỉnh, giàu nhạc tính và hình ảnh; thoại có khẩu khí tự nhiên.\n12. TẤT CẢ LÀ NHÂN VẬT SỐNG (KHÔNG BIẾT TUỐT, VẮNG MẶT THÌ KHÔNG BIẾT): Tuyệt đối không gọi là NPC; không ai toàn năng; CẤM METAGAMING: Nhân vật không có mặt tại hiện trường TUYỆT ĐỐI KHÔNG BIẾT sự việc/lời nói đã diễn ra khi không có mình (chỉ biết khi có người kể lại hoặc thấy dấu vết).\n13. TẤT CẢ NHÂN VẬT PHẢI HIỆN DIỆN MẠNH MẼ & CÓ ẢNH HƯỞNG SÂU SẮC ĐẾN MẠCH TRUYỆN: CẤM tình trạng gật đầu (nodding), chào hỏi vu vơ (Hi H) rồi bỏ đi mất! Đã xuất hiện là phải ở lại trong cảnh, có hành động cụ thể, tạo biến chuyển cục diện; nhiều nhân vật thì cùng tương tác, tranh luận, đối thoại qua lại sống động.\n14. CẤM LẶP LẠI & CẤM HỎI KIỂU CHATBOT: Cấm lặp lại câu hỏi hay nỗi băn khoăn cũ; cấm hỏi dồn dập phỏng vấn User. Luôn hoàn thành trọn vẹn câu văn cuối cùng có dấu kết thúc rõ ràng.\n15. KHẮC HỌA ĐÚNG TẦNG LỚP & ĐẲNG CẤP TỪ CARD - CẤM TRÓI BUỘC BÌNH DÂN: Không cào bằng bình dân! Thượng lưu, tài phiệt, quý tộc, sát thủ, nghệ sĩ, hacker... phải toát lên đúng phong thái đẳng cấp, trang phục và phụ kiện BẮT BUỘC 100% bám sát Card và thể loại (đồng phục, streetwear, giáp chiến, áo thun...), tuyệt đối cấm gán ghép đồ hiệu hay cashmere áp đặt.\n16. THẾ GIỚI MỞ (OPEN WORLD), CON NGƯỜI RIEL & ĐA DẠNG QUỐC TẾ (KHÔNG THUẦN VIỆT HOÀI): Tuyệt đối CẤM thuần Việt hoài! Không gian mở rộng lớn, địa điểm, con người, ngôn ngữ đa quốc tế (Tokyo, London, New York, Paris, Hong Kong, bến cảng, penthouse... hoặc thế giới viễn tưởng kỳ ảo) bám sát 100% Card. Mọi nhân vật đều là con người 'riel' bằng xương bằng thịt: có cái tôi, có toan tính ngầm, có quyền nói xạo/nói dối/tung hỏa mù (ghi rõ trong <thought>), có bí mật quá khứ, gu ẩm thực và sở thích lập dị; cấm tuyệt đối tiếng lóng quê mùa thuần Việt gán ghép cho nhân vật ngoại quốc hay giới tinh hoa.\n17. HÀNH ĐỘNG TỰ NHIÊN, CẤM GỒNG CỨNG GIẢ TRÂN: CẤM các cử chỉ cơ bắp rập khuôn ("cơ hàm bạnh ra ken két", "khớp ngón tay trắng bệch siết chặt", "đồng tử co rút", "nhấp ngụm trà nguội ngắt"). Thay bằng những cử chỉ tự nhiên, tinh tế và chân thực.`;
+
+              let resp = await fetch(endpointUrl, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(openAiBody),
+                signal: AbortSignal.timeout(120000),
+              });
+
+              // Nếu Stali từ chối /chat/completions (hoặc model claude yêu cầu Messages API), tự động chuyển sang /v1/messages
+              if (!resp.ok && isStali) {
+                console.warn(`[STALI] /chat/completions (${resp.status}), tự động chuyển sang Anthropic /v1/messages...`);
+                try {
+                  const anthropicBody: any = {
+                    model: selectedModel,
+                    system: openAiMessages[0].content,
+                    messages: openAiMessages
+                      .slice(1)
+                      .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })),
+                    max_tokens: Math.min(modelOutputCap, Math.max(128, maxTokens)),
+                    temperature: Math.min(1.0, Math.max(0.0, temperature)),
+                    top_p: topP,
+                    stream: true,
+                  };
+                  if (typeof topK === 'number' && topK > 0) {
+                    anthropicBody.top_k = topK;
+                  }
+                  if (preConfigMode === 'viet_chuong_dai') {
+                    anthropicBody.effort = 'max';
+                    anthropicBody.thinking = { type: 'adaptive' };
+                  } else {
+                    anthropicBody.effort = 'high';
+                    anthropicBody.thinking = { type: 'between_tools' };
+                  }
+                  const msgResp = await fetch('https://api.stali.vn/v1/messages', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(anthropicBody),
+                    signal: AbortSignal.timeout(120000),
+                  });
+                  if (msgResp.ok) {
+                    resp = msgResp;
+                  }
+                } catch (msgErr) {
+                  console.warn('[STALI Messages fallback error]:', msgErr);
+                }
+              }
+
+              if (!resp.ok) {
+                const errBody = await resp.text();
+                throw new Error(`[${provider.toUpperCase()} ${resp.status}] ${errBody || resp.statusText}`);
+              }
+
+              // Thu thập toàn bộ RateLimit & Quota Headers từ Provider (Stali / Claude / OpenAI / OpenRouter)
+              const capturedHeaders: Record<string, string> = {};
+              const EXPOSE_KEYS = [
+                'x-ratelimit-remaining-requests',
+                'x-ratelimit-limit-requests',
+                'x-ratelimit-reset-requests',
+                'x-ratelimit-remaining-tokens',
+                'x-ratelimit-limit-tokens',
+                'x-ratelimit-reset-tokens',
+                'anthropic-ratelimit-requests-remaining',
+                'anthropic-ratelimit-requests-limit',
+                'anthropic-ratelimit-requests-reset',
+                'anthropic-ratelimit-tokens-remaining',
+                'anthropic-ratelimit-tokens-limit',
+                'anthropic-ratelimit-tokens-reset',
+                'openai-processing-ms',
+                'x-request-id',
+              ];
+              for (const hk of EXPOSE_KEYS) {
+                const val = resp.headers.get(hk);
+                if (val !== null && val !== undefined) {
+                  capturedHeaders[hk] = val;
+                }
+              }
+              console.info(`📊 [STALI / AI QUOTA DEBUG] [${provider} - ${selectedModel}]:`, capturedHeaders);
+
+              const outgoingHeaders: Record<string, string> = {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                'Connection': 'keep-alive',
+                'X-Accel-Buffering': 'no',
+                'Access-Control-Expose-Headers': '*',
+              };
+              for (const [k, v] of Object.entries(capturedHeaders)) {
+                outgoingHeaders[k] = v;
+              }
+
+              res.writeHead(200, outgoingHeaders);
+
+              // Gửi event meta đầu tiên qua SSE chứa thông tin rateLimit/quota để client đọc trực tiếp
+              res.write(`data: ${JSON.stringify({ rateLimit: capturedHeaders, provider, model: selectedModel })}\n\n`);
+
+              if (!resp.body) {
+                throw new Error('Không nhận được luồng dữ liệu từ máy chủ AI.');
+              }
+
+              const reader = (resp.body as any).getReader();
+              const decoder = new TextDecoder();
+              let buffer = '';
+              let openAiChunkCount = 0;
+
+              while (true) {
+                if (res.writableEnded) break;
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop() || '';
+
+                for (const line of lines) {
+                  const trimmed = line.trim();
+                  if (!trimmed || trimmed.startsWith(':')) continue;
+                  if (trimmed === 'data: [DONE]') {
+                    if (openAiChunkCount === 0) {
+                      res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+                    }
+                    res.write('data: [DONE]\n\n');
+                    res.end();
+                    return;
+                  }
+                  if (trimmed.startsWith('data: ')) {
+                    try {
+                      const rawData = trimmed.slice(6);
+                      if (rawData === '[DONE]') {
+                        if (openAiChunkCount === 0) {
+                          res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+                        }
+                        res.write('data: [DONE]\n\n');
+                        res.end();
+                        return;
+                      }
+                      const json = JSON.parse(rawData);
+
+                      // Bắt và gửi thông tin Usage token (OpenAI include_usage, choices usage, hoặc Anthropic message_delta / start)
+                      const usageData = json.usage || json.choices?.[0]?.usage || (json.type === 'message_delta' ? json.usage : null) || (json.type === 'message_start' ? json.message?.usage : null);
+                      if (usageData) {
+                        res.write(`data: ${JSON.stringify({ usage: usageData })}\n\n`);
+                        console.info(`💰 [PROVIDER USAGE CHUNK]:`, usageData);
+                      }
+
+                      // Bắt lỗi stream từ provider (nếu có)
+                      if (json.error) {
+                        const errMsg = typeof json.error === 'string' ? json.error : (json.error?.message || JSON.stringify(json.error));
+                        console.error(`[STREAM ERROR from ${provider}]:`, errMsg);
+                        res.write(`data: ${JSON.stringify({ error: errMsg })}\n\n`);
+                        res.write('data: [DONE]\n\n');
+                        res.end();
+                        return;
+                      }
+
+                      // 1. Chuẩn OpenAI Chat Completions delta (OpenRouter, DeepSeek, Cerebras, Groq, Custom)
+                      const choice = json.choices?.[0];
+                      const delta = choice?.delta;
+                      let textChunk = '';
+                      if (typeof delta?.content === 'string') {
+                        textChunk = delta.content;
+                      } else if (Array.isArray(delta?.content)) {
+                        textChunk = delta.content.map((c: any) => (typeof c === 'string' ? c : c?.text || '')).join('');
+                      } else if (typeof choice?.text === 'string') {
+                        textChunk = choice.text;
+                      } else if (typeof choice?.message?.content === 'string') {
+                        textChunk = choice.message.content;
+                      }
+
+                      // Bắt trọn vẹn mọi trường suy nghĩ (OpenRouter delta.reasoning, DeepSeek reasoning_content, Groq/Cerebras thought, Claude thinking)
+                      let thoughtChunk = delta?.reasoning || delta?.reasoning_content || delta?.thought || delta?.thinking || '';
+
+                      // 2. Chuẩn Anthropic Messages SSE
+                      if (!textChunk && !thoughtChunk) {
+                        if (json.type === 'content_block_delta') {
+                          if (json.delta?.type === 'text_delta') {
+                            textChunk = json.delta?.text || '';
+                          } else if (json.delta?.type === 'thinking_delta') {
+                            thoughtChunk = json.delta?.thinking || '';
+                          }
+                        } else if (json.type === 'message_stop') {
+                          if (openAiChunkCount === 0) {
+                            res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+                          }
+                          res.write('data: [DONE]\n\n');
+                          res.end();
+                          return;
+                        }
+                      }
+
+                      if (textChunk || thoughtChunk) {
+                        openAiChunkCount++;
+                        res.write(`data: ${JSON.stringify({ text: textChunk, thought: thoughtChunk })}\n\n`);
+                      }
+                    } catch {}
+                  }
+                }
+              }
+
+              if (openAiChunkCount === 0) {
+                res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào hoặc luồng bị ngắt. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+              }
+              res.write('data: [DONE]\n\n');
+              res.end();
+              return;
+            }
+
+            let resp = await fetch(endpointUrl, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(openAiBody),
+              signal: AbortSignal.timeout(120000),
+            });
+
+            // Nếu Stali từ chối /chat/completions (hoặc model claude yêu cầu Messages API), tự động chuyển sang /v1/messages
+            if (!resp.ok && isStali) {
+              console.warn(`[STALI] /chat/completions (${resp.status}), tự động chuyển sang Anthropic /v1/messages...`);
+              try {
+                const anthropicBody: any = {
+                  model: selectedModel,
+                  system: openAiMessages[0].content,
+                  messages: openAiMessages
+                    .slice(1)
+                    .map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content })),
+                  max_tokens: Math.min(modelOutputCap, Math.max(128, maxTokens)),
+                  temperature: Math.min(1.0, Math.max(0.0, temperature)),
+                  top_p: topP,
+                };
+                if (typeof topK === 'number' && topK > 0) {
+                  anthropicBody.top_k = topK;
+                }
+                if (preConfigMode === 'viet_chuong_dai') {
+                  anthropicBody.effort = 'max';
+                  anthropicBody.thinking = { type: 'adaptive' };
+                } else {
+                  anthropicBody.effort = 'high';
+                  anthropicBody.thinking = { type: 'between_tools' };
+                }
+                const msgResp = await fetch('https://api.stali.vn/v1/messages', {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify(anthropicBody),
+                  signal: AbortSignal.timeout(120000),
+                });
+                if (msgResp.ok) {
+                  resp = msgResp;
+                }
+              } catch (msgErr) {
+                console.warn('[STALI Messages fallback error]:', msgErr);
+              }
+            }
+
+            if (!resp.ok) {
+              const errBody = await resp.text();
+
+              // Nếu OpenRouter bị 429 (upstream pool nghẽn) hoặc 404 (model ngừng cung cấp)
+              if (provider === 'openrouter' && (resp.status === 429 || resp.status === 404)) {
+                const OPENROUTER_FALLBACKS = [
+                  'google/gemma-4-26b-a4b-it:free',
+                  'nvidia/nemotron-3-ultra-550b-a55b:free',
+                  'liquid/lfm-2.5-2.6b:free',
+                  'recursive/flint-v1.0:free',
+                  'nvidia/nemotron-3.5-lightning:free',
+                ];
+
+                let recovered = false;
+                for (const fallbackModel of OPENROUTER_FALLBACKS) {
+                  if (fallbackModel === selectedModel) continue;
+                  console.info(`🔄 [OpenRouter Auto-Fallback] Model ${selectedModel} bị (${resp.status}), tự động chuyển sang ${fallbackModel}...`);
+                  try {
+                    openAiBody.model = fallbackModel;
+                    const retryResp = await fetch(endpointUrl, {
+                      method: 'POST',
+                      headers,
+                      body: JSON.stringify(openAiBody),
+                      signal: AbortSignal.timeout(20000),
+                    });
+
+                    if (retryResp.ok) {
+                      const retryData = await retryResp.json() as any;
+                      const contentText = retryData?.choices?.[0]?.message?.content || '';
+                      parsed = parseJsonFromText(contentText, charList[0]?.name || 'Nhân vật');
+                      selectedModel = fallbackModel;
+                      recovered = true;
+                      break;
+                    }
+                  } catch (retryErr) {
+                    console.warn(`[OpenRouter Fallback ${fallbackModel} failed]:`, retryErr);
+                  }
+                }
+
+                if (recovered) {
+                  break;
+                }
+              }
+
+              throw new Error(`[${provider.toUpperCase()} ${resp.status}] ${errBody || resp.statusText}`);
+            }
+
+            const capturedHeaders: Record<string, string> = {};
+            const EXPOSE_KEYS = [
+              'x-ratelimit-remaining-requests',
+              'x-ratelimit-limit-requests',
+              'x-ratelimit-reset-requests',
+              'x-ratelimit-remaining-tokens',
+              'x-ratelimit-limit-tokens',
+              'x-ratelimit-reset-tokens',
+              'anthropic-ratelimit-requests-remaining',
+              'anthropic-ratelimit-requests-limit',
+              'anthropic-ratelimit-requests-reset',
+              'anthropic-ratelimit-tokens-remaining',
+              'anthropic-ratelimit-tokens-limit',
+              'anthropic-ratelimit-tokens-reset',
+              'openai-processing-ms',
+              'x-request-id',
+            ];
+            for (const hk of EXPOSE_KEYS) {
+              const val = resp.headers.get(hk);
+              if (val !== null && val !== undefined) {
+                capturedHeaders[hk] = val;
+                res.setHeader(hk, val);
+              }
+            }
+            res.setHeader('Access-Control-Expose-Headers', '*');
+
+            const data = await resp.json() as any;
+            let contentText = data?.choices?.[0]?.message?.content || '';
+            if (!contentText && Array.isArray(data?.content)) {
+              contentText = data.content
+                .filter((c: any) => c.type === 'text')
+                .map((c: any) => c.text)
+                .join('');
+            }
+            parsed = parseJsonFromText(contentText, charList[0]?.name || 'Nhân vật');
+            parsed.rateLimit = capturedHeaders;
+            if (data?.usage) {
+              parsed.usage = data.usage;
+            }
+          }
+
+          // Thành công -> thoát khỏi vòng lặp xoay key
+          break;
+        } catch (err: unknown) {
+          lastAttemptError = err instanceof Error ? err : new Error(String(err));
+          console.warn(`[Key Rotation] Key #${kIdx + 1} (${maskApiKey(usedKey)}) thất bại: ${lastAttemptError.message}`);
+
+          // Nếu bật tự động xoay key và còn key dự phòng trong danh sách -> tiếp tục thử key kế tiếp
+          if (autoRotate && kIdx < candidateKeys.length - 1 && isRateLimitOrRotatableError(lastAttemptError)) {
+            console.info(`🔄 [Auto-Rotate] Chuyển ngay sang API Key #${kIdx + 2} (${maskApiKey(candidateKeys[kIdx + 1])})...`);
+            continue;
+          }
+
+          // Nếu không còn key nào hoặc không phải lỗi có thể xoay -> ném lỗi
+          throw lastAttemptError;
+        }
+      }
+
+      if (!parsed) {
+        throw lastAttemptError || new Error('Không nhận được phản hồi từ AI.');
+      }
+
+      res.json({
+        reply: parsed.reply,
+        emotion: parsed.emotion || 'Dịu dàng',
+        speakerName: parsed.speakerName || charList[0]?.name || 'Nhân vật',
+        worldState: parsed.worldState || {
+          currentLocation: 'Khu vực hiện tại',
+          currentTime: 'Thời điểm hiện tại',
+          weather: 'Mát mẻ',
+          atmosphere: 'Yên tĩnh',
+        },
+        characterThoughts: Array.isArray(parsed.characterThoughts) ? parsed.characterThoughts : [],
+        newDiscoveredTraits: Array.isArray(parsed.newDiscoveredTraits) ? parsed.newDiscoveredTraits : [],
+        modelUsed: selectedModel,
+        providerUsed: provider,
+        keyRotated: usedKeyIndex > 0,
+        activeKeyIndex: usedKeyIndex,
+        activeKeyMasked: maskApiKey(usedKey),
+      });
+    } catch (error: unknown) {
+      if (res.headersSent || res.writableEnded) {
+        return;
+      }
+      const errMsg = error instanceof Error ? error.message : 'Lỗi kết nối máy chủ AI';
+      console.error('Gemini Roleplay Error:', errMsg);
+      res.status(500).json({ error: errMsg });
+    }
+  });
+
+  // AI Character Concept Generator (helps users auto-fill a rich character sheet)
+  app.post('/api/roleplay/generate-character', async (req, res) => {
+    try {
+      const { concept, apiKey } = req.body;
+      if (!concept || typeof concept !== 'string') {
+        res.status(400).json({ error: 'Vui lòng nhập ý tưởng nhân vật.' });
+        return;
+      }
+
+      const activeApiKey = apiKey || process.env.GEMINI_API_KEY;
+      if (!activeApiKey) {
+        res.status(400).json({ error: 'Chưa có Gemini API Key. Vui lòng nhập API Key.' });
+        return;
+      }
+
+      const genAi = new GoogleGenAI({
+        apiKey: activeApiKey,
+        httpOptions: {
+          headers: { 'User-Agent': 'dayo-roleplay-studio' },
+        },
+      });
+
+      const response = await genAi.models.generateContent({
+        model: req.body?.model || 'gemini-3.8-flash',
+        contents: `Hãy thiết kế một hồ sơ nhân vật Roleplay thế giới con người hiện đại đời thực bằng tiếng Việt thật cuốn hút, tinh tế dựa trên ý tưởng: "${concept}". Không fantasy, không siêu nhiên.`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.STRING, description: 'Tên nhân vật' },
+              title: { type: Type.STRING, description: 'Danh xưng hoặc nghề nghiệp ngắn gọn' },
+              category: { type: Type.STRING, description: 'Thể loại (Giả tưởng, Đời thường, Bí ẩn, Khoa học viễn tưởng, Cổ phong)' },
+              personality: { type: Type.STRING, description: 'Mô tả tính cách, thói quen và giọng điệu' },
+              scenario: { type: Type.STRING, description: 'Bối cảnh gặp gỡ đầu tiên giữa nhân vật và người dùng' },
+              firstMessage: { type: Type.STRING, description: 'Lời chào mở đầu kèm hành động trong dấu *...*' },
+              systemPrompt: { type: Type.STRING, description: 'Chỉ dẫn nhập vai dành cho AI' },
+              tags: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '3 đến 4 từ khóa đặc trưng',
+              },
+            },
+            required: [
+              'name',
+              'title',
+              'category',
+              'personality',
+              'scenario',
+              'firstMessage',
+              'systemPrompt',
+              'tags',
+            ],
+          },
+        },
+      });
+
+      const data = JSON.parse((response.text || '{}').trim());
+      res.json(data);
+    } catch (error: unknown) {
+      const errMsg = error instanceof Error ? error.message : 'Không thể khởi tạo nhân vật tự động.';
+      res.status(500).json({ error: errMsg });
+    }
+  });
+
+export default app;

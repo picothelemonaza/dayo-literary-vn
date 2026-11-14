@@ -1,0 +1,197 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidAiConfig(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll(['model', 'temperature', 'topP', 'topK', 'responseStyle', 'maxTokens'])
+        && cfg.keys().hasOnly(['model', 'temperature', 'topP', 'topK', 'responseStyle', 'maxTokens'])
+        && cfg.model is string && cfg.model.size() >= 1 && cfg.model.size() <= 60
+        && cfg.temperature is number && cfg.temperature >= 0 && cfg.temperature <= 2
+        && cfg.topP is number && cfg.topP >= 0 && cfg.topP <= 1
+        && cfg.topK is int && cfg.topK >= 1 && cfg.topK <= 100
+        && cfg.responseStyle is string && cfg.responseStyle.size() >= 1 && cfg.responseStyle.size() <= 40
+        && cfg.maxTokens is int && cfg.maxTokens >= 64 && cfg.maxTokens <= 4096;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'personaName', 'personaBio', 'avatarTheme', 'aiConfig', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'personaName', 'personaBio', 'avatarTheme', 'aiConfig', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() <= 80
+        && data.personaName is string && data.personaName.size() <= 80
+        && data.personaBio is string && data.personaBio.size() <= 1000
+        && data.avatarTheme is string && data.avatarTheme.size() >= 1 && data.avatarTheme.size() <= 40
+        && isValidAiConfig(data.aiConfig)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCharacter(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'title', 'category', 'personality', 'scenario', 'firstMessage', 'systemPrompt', 'avatarKey', 'tags', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'title', 'category', 'personality', 'scenario', 'firstMessage', 'systemPrompt', 'avatarKey', 'tags', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.title is string && data.title.size() <= 120
+        && data.category is string && data.category.size() <= 40
+        && data.personality is string && data.personality.size() <= 1000
+        && data.scenario is string && data.scenario.size() <= 1500
+        && data.firstMessage is string && data.firstMessage.size() <= 1500
+        && data.systemPrompt is string && data.systemPrompt.size() <= 2000
+        && data.avatarKey is string && data.avatarKey.size() >= 1 && data.avatarKey.size() <= 40
+        && data.tags is list && data.tags.size() <= 6 && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 30))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatSession(data) {
+      return data.keys().hasAll(['ownerId', 'characterId', 'characterName', 'characterAvatar', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'characterId', 'characterName', 'characterAvatar', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.characterId is string && isValidId(data.characterId)
+        && data.characterName is string && data.characterName.size() >= 1 && data.characterName.size() <= 80
+        && data.characterAvatar is string && data.characterAvatar.size() >= 1 && data.characterAvatar.size() <= 40
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, sessionId) {
+      return data.keys().hasAll(['sessionId', 'ownerId', 'role', 'content', 'emotion', 'createdAt'])
+        && data.keys().hasOnly(['sessionId', 'ownerId', 'role', 'content', 'emotion', 'createdAt'])
+        && data.sessionId is string && data.sessionId == sessionId && isValidId(data.sessionId)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.role is string && (data.role == 'user' || data.role == 'model')
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
+        && data.emotion is string && data.emotion.size() >= 1 && data.emotion.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    // Connection validation probe path (read-only)
+    match /test/{docId} {
+      allow get: if isValidId(docId);
+      allow list, create, update, delete: if false;
+    }
+
+    // User Profiles Collection
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'personaName', 'personaBio', 'avatarTheme', 'aiConfig', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Custom Characters Collection
+    match /characters/{characterId} {
+      allow get: if isSignedIn() && isValidId(characterId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(characterId)
+        && isValidCharacter(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(characterId)
+        && isValidCharacter(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'title', 'category', 'personality', 'scenario', 'firstMessage', 'systemPrompt', 'avatarKey', 'tags', 'updatedAt']);
+      allow delete: if isVerified()
+        && isValidId(characterId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Chat Sessions Collection
+    match /sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(sessionId)
+        && isValidChatSession(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(sessionId)
+        && isValidChatSession(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().characterId == existing().characterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'messageCount', 'updatedAt']);
+      allow delete: if isVerified()
+        && isValidId(sessionId)
+        && existing().ownerId == request.auth.uid;
+
+      // Messages Subcollection (Master Gate relational verification)
+      match /messages/{messageId} {
+        allow get: if isSignedIn()
+          && isValidId(sessionId)
+          && isValidId(messageId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(sessionId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), sessionId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/sessions/$(sessionId))
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isVerified()
+          && isValidId(sessionId)
+          && isValidId(messageId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}

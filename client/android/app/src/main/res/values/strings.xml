@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Project Dayo</string>
+    <string name="title_activity_main">Project Dayo</string>
+    <string name="package_name">com.dayo.roleplay</string>
+    <string name="custom_url_scheme">com.dayo.roleplay</string>
+</resources>

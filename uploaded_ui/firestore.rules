@@ -1,0 +1,166 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Invited accounts are provisioned by the trusted server as /accountProfiles/{uid}. A bare Auth identity,
+    // e.g. from a public web sign-up, must not reach this tenant's data, so every owner check also requires
+    // the corresponding server-provisioned account profile to exist.
+    function signedIn() {
+      return request.auth != null && exists(/databases/$(database)/documents/accountProfiles/$(request.auth.uid));
+    }
+    function owner(uid) { return signedIn() && request.auth.uid == uid; }
+    function text(v, max) { return v is string && v.size() <= max; }
+    function id(v) { return v is string && v.size() > 0 && v.size() <= 128 && v.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function optText(d, k, max) { return !(k in d) || text(d[k], max); }
+    function optBool(d, k) { return !(k in d) || d[k] is bool; }
+    function integer(v, max) { return v is int && v >= 0 && v <= max; }
+    function optTime(d, k) {
+      return !(k in d) || d[k] is timestamp || (d[k] is int && d[k] >= 0 && d[k] <= 8640000000000000);
+    }
+    // Nested snapshot element: must be a map that carries no credential-style keys.
+    function sheet(v) { return v is map && !('apiKey' in v) && !('apiKeysPool' in v) && !('credentials' in v); }
+    // Inspect every allowed element while keeping nested snapshots inexpensive to evaluate.
+    function mapList(v) {
+      return (v is list && v.size() <= 10)
+        && (v.size() < 1 || sheet(v[0])) && (v.size() < 2 || sheet(v[1]))
+        && (v.size() < 3 || sheet(v[2])) && (v.size() < 4 || sheet(v[3]))
+        && (v.size() < 5 || sheet(v[4])) && (v.size() < 6 || sheet(v[5]))
+        && (v.size() < 7 || sheet(v[6])) && (v.size() < 8 || sheet(v[7]))
+        && (v.size() < 9 || sheet(v[8])) && (v.size() < 10 || sheet(v[9]));
+    }
+    function optMapList(d, k) { return !(k in d) || mapList(d[k]); }
+    function optList(d, k) { return !(k in d) || (d[k] is list && d[k].size() <= 10); }
+    function aiConfig(d) {
+      return d is map
+        && d.keys().hasAll(['model', 'temperature', 'topP', 'topK', 'responseStyle', 'maxTokens'])
+        && d.keys().hasOnly(['model', 'provider', 'temperature', 'topP', 'topK', 'responseStyle', 'maxTokens', 'autoRotateKeys', 'customBaseUrl', 'autoCompact', 'compactWindow', 'autoContinue'])
+        && text(d.model, 200) && d.model.size() > 0
+        && (!('provider' in d) || d.provider in ['gemini', 'groq', 'openrouter', 'cerebras', 'stali', 'apiz', 'custom_openai'])
+        && d.temperature is number && d.temperature >= 0 && d.temperature <= 2
+        && d.topP is number && d.topP >= 0 && d.topP <= 1
+        && integer(d.topK, 100) && d.topK >= 1
+        && d.responseStyle in ['novel', 'cinematic', 'poetic', 'concise']
+        && integer(d.maxTokens, 128000) && d.maxTokens >= 128
+        && optBool(d, 'autoRotateKeys') && optBool(d, 'autoCompact') && optBool(d, 'autoContinue') && optText(d, 'customBaseUrl', 2048)
+        && (!('compactWindow' in d) || (integer(d.compactWindow, 1000) && d.compactWindow >= 6));
+    }
+    // A short list of free-text lines (alternate openings): bounded count and length.
+    function lines(v) {
+      return v is list && v.size() <= 4
+        && (v.size() < 1 || text(v[0], 1500)) && (v.size() < 2 || text(v[1], 1500))
+        && (v.size() < 3 || text(v[2], 1500)) && (v.size() < 4 || text(v[3], 1500));
+    }
+    function tags(d) {
+      return d is list && d.size() <= 6
+        && (d.size() < 1 || text(d[0], 30)) && (d.size() < 2 || text(d[1], 30))
+        && (d.size() < 3 || text(d[2], 30)) && (d.size() < 4 || text(d[3], 30))
+        && (d.size() < 5 || text(d[4], 30)) && (d.size() < 6 || text(d[5], 30));
+    }
+    function character(d) {
+      return d is map
+        && d.keys().hasAll(['ownerId', 'name', 'title', 'category', 'personality', 'scenario', 'firstMessage', 'systemPrompt', 'avatarKey', 'tags'])
+        && d.keys().hasOnly(['id', 'ownerId', 'name', 'title', 'category', 'personality', 'scenario', 'firstMessage', 'exampleDialogue', 'postHistoryInstructions', 'lore', 'alternateFirstMessages', 'systemPrompt', 'avatarKey', 'tags', 'isBuiltIn', 'createdAt', 'updatedAt'])
+        && id(d.ownerId) && (!('id' in d) || id(d.id))
+        && text(d.name, 80) && d.name.size() > 0 && text(d.title, 120) && text(d.category, 40)
+        && text(d.personality, 1000) && text(d.scenario, 1500) && text(d.firstMessage, 1500)
+        && text(d.systemPrompt, 8000) && text(d.avatarKey, 2048) && tags(d.tags)
+        && optText(d, 'postHistoryInstructions', 4000) && optText(d, 'lore', 8000)
+        && (!('alternateFirstMessages' in d) || lines(d.alternateFirstMessages))
+        && optBool(d, 'isBuiltIn') && optTime(d, 'createdAt') && optTime(d, 'updatedAt');
+    }
+    function profile(d, uid) {
+      return d.keys().hasAll(['uid', 'displayName', 'personaName', 'personaBio', 'avatarTheme', 'aiConfig', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['uid', 'displayName', 'personaName', 'personaBio', 'avatarTheme', 'personas', 'selectedPersonaId', 'aiConfig', 'createdAt', 'updatedAt'])
+        && d.uid == uid && id(d.uid) && text(d.displayName, 80) && text(d.personaName, 80)
+        && text(d.personaBio, 10000) && text(d.avatarTheme, 2048) && optText(d, 'selectedPersonaId', 128)
+        && optMapList(d, 'personas') && aiConfig(d.aiConfig)
+        && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+    function session(d) {
+      return d.keys().hasAll(['ownerId', 'characterName', 'characterAvatar', 'title', 'lastMessagePreview', 'messageCount', 'createdAt', 'updatedAt'])
+        && d.keys().hasOnly(['id', 'ownerId', 'characterId', 'characterName', 'characterAvatar', 'title', 'lastMessagePreview', 'messageCount', 'characters', 'characterIds', 'bareBones', 'bareBoneIds', 'discoveredTraits', 'storyMode', 'currentWorld', 'narrativeMemory', 'loreState', 'openingLine', 'personaId', 'personaName', 'personaAvatar', 'personaBio', 'createdAt', 'updatedAt'])
+        && owner(d.ownerId) && (!('id' in d) || id(d.id))
+        && (!('characterId' in d) || d.characterId == '' || id(d.characterId))
+        && text(d.characterName, 80) && text(d.characterAvatar, 2048) && text(d.title, 120) && d.title.size() > 0
+        && text(d.lastMessagePreview, 300) && integer(d.messageCount, 10000)
+        && optMapList(d, 'characters') && optList(d, 'characterIds')
+        && optMapList(d, 'bareBones') && optList(d, 'bareBoneIds') && optList(d, 'discoveredTraits')
+        && (!('storyMode' in d) || d.storyMode in ['roleplay', 'chat'])
+        && (!('narrativeMemory' in d) || (d.narrativeMemory is list && d.narrativeMemory.size() <= 40))
+        && (!('currentWorld' in d) || world(d.currentWorld))
+        && (!('loreState' in d) || (d.loreState is map && d.loreState.size() <= 40))
+        && optText(d, 'openingLine', 1500)
+        && optText(d, 'personaId', 128) && optText(d, 'personaName', 80) && optText(d, 'personaAvatar', 2048)
+        && optText(d, 'personaBio', 10000) && d.createdAt is timestamp && d.updatedAt is timestamp;
+    }
+    function world(d) {
+      return d is map && d.keys().hasOnly(['currentLocation', 'currentTime', 'weather', 'atmosphere'])
+        && optText(d, 'currentLocation', 500) && optText(d, 'currentTime', 500)
+        && optText(d, 'weather', 500) && optText(d, 'atmosphere', 500);
+    }
+    function usage(d) {
+      return d is map && d.keys().hasAll(['promptTokens', 'completionTokens', 'totalTokens'])
+        && d.keys().hasOnly(['promptTokens', 'completionTokens', 'cachedTokens', 'totalTokens', 'model'])
+        && integer(d.promptTokens, 10000000) && integer(d.completionTokens, 10000000) && integer(d.totalTokens, 20000000)
+        && (!('cachedTokens' in d) || integer(d.cachedTokens, 10000000)) && optText(d, 'model', 200);
+    }
+    function variants(v) {
+      return v is list && v.size() >= 1 && mapList(v);
+    }
+    function message(d, sid) {
+      return d.keys().hasAll(['sessionId', 'ownerId', 'role', 'content', 'emotion', 'createdAt'])
+        && d.keys().hasOnly(['id', 'sessionId', 'ownerId', 'role', 'content', 'rawText', 'emotion', 'variants', 'activeVariantIndex', 'characterName', 'characterAvatar', 'isHidden', 'createdAt', 'updatedAt', 'costVnd', 'tokenUsage', 'turnIndex'])
+        && d.sessionId == sid && owner(d.ownerId) && (!('id' in d) || id(d.id)) && d.role in ['user', 'model']
+        && text(d.content, 200000) && d.content.size() > 0 && text(d.emotion, 80)
+        && optText(d, 'rawText', 200000)
+        && (!('variants' in d) || variants(d.variants))
+        && (!('activeVariantIndex' in d) || (integer(d.activeVariantIndex, 9)
+          && (('variants' in d && d.activeVariantIndex < d.variants.size()) || (!('variants' in d) && d.activeVariantIndex == 0))))
+        && optText(d, 'characterName', 80) && optText(d, 'characterAvatar', 2048) && optBool(d, 'isHidden')
+        && d.createdAt is timestamp && (!('updatedAt' in d) || d.updatedAt is timestamp)
+        && (!('costVnd' in d) || (d.costVnd is number && d.costVnd >= 0 && d.costVnd <= 1000000000))
+        && (!('tokenUsage' in d) || usage(d.tokenUsage)) && (!('turnIndex' in d) || integer(d.turnIndex, 10000));
+    }
+    function newTimes(d) { return d.createdAt == request.time && d.updatedAt == request.time; }
+    function updateTimes() { return request.resource.data.createdAt == resource.data.createdAt && request.resource.data.updatedAt == request.time; }
+    function ownSession(sid) {
+      return request.auth != null && id(sid) && exists(/databases/$(database)/documents/sessions/$(sid))
+        && owner(get(/databases/$(database)/documents/sessions/$(sid)).data.ownerId);
+    }
+    match /users/{uid} {
+      allow get: if owner(uid);
+      allow create: if owner(uid) && profile(request.resource.data, uid) && newTimes(request.resource.data);
+      allow update: if owner(uid) && profile(request.resource.data, uid) && updateTimes() && request.resource.data.uid == resource.data.uid;
+    }
+    match /characters/{cid} {
+      allow get: if signedIn() && (!exists(/databases/$(database)/documents/characters/$(cid)) || owner(resource.data.ownerId));
+      allow list: if owner(resource.data.ownerId);
+      allow create: if id(cid) && character(request.resource.data) && owner(request.resource.data.ownerId) && newTimes(request.resource.data)
+        && (!('id' in request.resource.data) || request.resource.data.id == cid);
+      allow update: if owner(resource.data.ownerId) && character(request.resource.data) && request.resource.data.ownerId == resource.data.ownerId && updateTimes()
+        && (!('id' in request.resource.data) || request.resource.data.id == cid);
+      allow delete: if owner(resource.data.ownerId);
+    }
+    match /sessions/{sid} {
+      allow get: if signedIn() && (!exists(/databases/$(database)/documents/sessions/$(sid)) || owner(resource.data.ownerId));
+      allow list: if owner(resource.data.ownerId);
+      allow create: if id(sid) && session(request.resource.data) && newTimes(request.resource.data)
+        && (!('id' in request.resource.data) || request.resource.data.id == sid);
+      allow update: if owner(resource.data.ownerId) && session(request.resource.data) && updateTimes() && request.resource.data.ownerId == resource.data.ownerId
+        && (!('id' in request.resource.data) || request.resource.data.id == sid);
+      allow delete: if owner(resource.data.ownerId);
+      match /messages/{mid} {
+        allow get, list: if ownSession(sid) && owner(resource.data.ownerId);
+        allow create: if ownSession(sid) && id(mid) && message(request.resource.data, sid) && request.resource.data.createdAt == request.time
+          && (!('updatedAt' in request.resource.data) || request.resource.data.updatedAt == request.time)
+          && (!('id' in request.resource.data) || request.resource.data.id == mid);
+        allow update: if ownSession(sid) && owner(resource.data.ownerId) && message(request.resource.data, sid)
+          && request.resource.data.ownerId == resource.data.ownerId && request.resource.data.sessionId == resource.data.sessionId
+          && request.resource.data.role == resource.data.role && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time && (!('id' in request.resource.data) || request.resource.data.id == mid);
+        allow delete: if ownSession(sid) && owner(resource.data.ownerId);
+      }
+    }
+    // Includes accountProfiles: only the trusted server may access unrecognized paths.
+    match /{document=**} { allow read, write: if false; }
+  }
+}

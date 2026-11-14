@@ -1,0 +1,6 @@
+{
+  "name": "LuminaRP — AI Roleplay Studio",
+  "description": "Giao diện web/app Roleplay AI hiện đại, tinh tế với quản lý nhân vật, tuỳ chỉnh thông số Gemini AI, lưu trữ lịch sử trò chuyện và đồng bộ dữ liệu thời gian thực qua Firebase Firestore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

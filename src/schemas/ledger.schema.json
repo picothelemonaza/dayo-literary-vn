@@ -1,0 +1,85 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DayoStoryLedger",
+  "description": "Cấu trúc dữ liệu Sổ Tay Cốt Truyện và Bộ Nhớ Dài Hạn trên Firebase Firestore",
+  "type": "object",
+  "required": ["clock_time", "location", "active_scenario", "metrics"],
+  "properties": {
+    "clock_time": {
+      "type": "string",
+      "description": "Thời gian cụ thể trong thế giới nhập vai (VD: 06:45 PM, Thứ Sáu mưa ngập đường)"
+    },
+    "location": {
+      "type": "object",
+      "required": ["name", "sensory_details"],
+      "properties": {
+        "name": { "type": "string", "description": "Tên địa điểm cụ thể" },
+        "sensory_details": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Chi tiết giác quan: tiếng còi xe, khói thuốc, vệt nước đọng trên bàn, hơi điều hòa..."
+        }
+      }
+    },
+    "active_scenario": {
+      "type": "object",
+      "required": ["theme", "core_secret", "revealed_by"],
+      "properties": {
+        "theme": { "type": "string" },
+        "core_secret": { "type": "string", "description": "Bí mật cụ thể của User đã bị phát hiện" },
+        "revealed_by": { "type": "string", "description": "Ai là người phát hiện hoặc làm rò rỉ" },
+        "immediate_stakes": { "type": "string", "description": "Nguy cơ trước mắt đang đe dọa User" }
+      }
+    },
+    "power_dynamics": {
+      "type": "object",
+      "properties": {
+        "dominant_entity": { "type": "string", "description": "Bên nắm thế chủ động / trên cơ" },
+        "submissive_entity": { "type": "string", "description": "Bên chịu áp lực / lép vế" },
+        "leverage": { "type": "string", "description": "Đòn bẩy quyền lực: kinh tế, thể diện, bằng chứng..." }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "trust": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "tension": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "emotional_intimacy": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "established_facts": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Các sự thật bất biến đã sinh ra trong câu chuyện (đồ vật, xe cộ, vết sẹo, thói quen...)"
+    },
+    "known_entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "role", "status"],
+        "properties": {
+          "name": { "type": "string" },
+          "role": { "type": "string" },
+          "status": { "type": "string" },
+          "threat_level": { "type": "string", "enum": ["none", "low", "medium", "critical"] }
+        }
+      },
+      "description": "Danh bạ các nhân vật phụ đã từng xuất hiện"
+    },
+    "pending_consequences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "cause", "status"],
+        "properties": {
+          "id": { "type": "string" },
+          "cause": { "type": "string", "description": "Hành động / sai lầm trong quá khứ của User" },
+          "trigger_condition": { "type": "string", "description": "Điều kiện để quả bom nổ ra" },
+          "expected_outcome": { "type": "string", "description": "Hậu quả nhãn tiền" },
+          "status": { "type": "string", "enum": ["pending", "triggered", "defused"] }
+        }
+      },
+      "description": "Các nút thắt nhân quả đang âm thầm ủ mầm"
+    }
+  }
+}

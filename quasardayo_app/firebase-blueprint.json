@@ -1,0 +1,285 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User persona and AI model generation preferences",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated user UID"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "User display name"
+        },
+        "personaName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Active roleplay persona name"
+        },
+        "personaBio": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Active roleplay persona background and description"
+        },
+        "avatarTheme": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Selected visual avatar theme key"
+        },
+        "aiConfig": {
+          "type": "object",
+          "description": "Model hyperparameters and response style configuration"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Profile creation server timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Profile update server timestamp"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "personaName",
+        "personaBio",
+        "avatarTheme",
+        "aiConfig",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Character": {
+      "title": "Character",
+      "description": "Custom AI roleplay character profile",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Creator user UID"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Character name"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Character epithet or role title"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Genre or archetype category"
+        },
+        "personality": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Character personality traits and speaking tone"
+        },
+        "scenario": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500,
+          "description": "Roleplay world setting and initial context"
+        },
+        "firstMessage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1500,
+          "description": "Opening greeting message from the character"
+        },
+        "systemPrompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Core instruction prompt for the AI model"
+        },
+        "avatarKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Illustrated portrait key"
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 6 character trait tags"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Update server timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "title",
+        "category",
+        "personality",
+        "scenario",
+        "firstMessage",
+        "systemPrompt",
+        "avatarKey",
+        "tags",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "Roleplay conversation session with a character",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "User UID who owns the session"
+        },
+        "characterId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target character ID"
+        },
+        "characterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Snapshot of character name"
+        },
+        "characterAvatar": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Snapshot of character avatar key"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Session title"
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Snippet of the latest message"
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Total number of messages in the session"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Session creation server timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Session update server timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "characterId",
+        "characterName",
+        "characterAvatar",
+        "title",
+        "lastMessagePreview",
+        "messageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual roleplay message inside a chat session",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent ChatSession ID"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user UID"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Message sender role"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000,
+          "description": "Message text content"
+        },
+        "emotion": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Character emotion or tone state"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Message creation server timestamp"
+        }
+      },
+      "required": [
+        "sessionId",
+        "ownerId",
+        "role",
+        "content",
+        "emotion",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Stores user roleplay persona and AI parameters"
+    },
+    "/characters/{characterId}": {
+      "schema": { "$ref": "#/entities/Character" },
+      "description": "Stores user-created roleplay characters"
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "Stores roleplay chat sessions"
+    },
+    "/sessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Stores messages belonging to a chat session"
+    }
+  }
+}

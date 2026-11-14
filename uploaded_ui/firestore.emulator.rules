@@ -1,0 +1,36 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function owns(uid) { return signedIn() && request.auth.uid == uid; }
+    function noKeys(data) {
+      return !data.keys().hasAny(['apiKey', 'apiKeysPool']) &&
+        (!('aiConfig' in data) || (data.aiConfig is map && !data.aiConfig.keys().hasAny(['apiKey', 'apiKeysPool'])));
+    }
+    match /users/{uid} {
+      allow read: if owns(uid);
+      allow create, update: if owns(uid) && noKeys(request.resource.data);
+      allow delete: if owns(uid);
+    }
+    match /characters/{id} {
+      allow read: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid && noKeys(request.resource.data);
+      allow update: if signedIn() && resource.data.ownerId == request.auth.uid && request.resource.data.ownerId == request.auth.uid && noKeys(request.resource.data);
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+    }
+    match /sessions/{id} {
+      allow read: if signedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid && noKeys(request.resource.data);
+      allow update: if signedIn() && resource.data.ownerId == request.auth.uid && request.resource.data.ownerId == request.auth.uid && noKeys(request.resource.data);
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+      match /messages/{message} {
+        function sessionOwner() {
+          return signedIn() && get(/databases/$(database)/documents/sessions/$(id)).data.ownerId == request.auth.uid;
+        }
+        allow read, delete: if sessionOwner();
+        allow create, update: if sessionOwner() && request.resource.data.ownerId == request.auth.uid && noKeys(request.resource.data);
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

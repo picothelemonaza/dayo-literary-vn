@@ -1,0 +1,271 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-serif: 'Fraunces', Georgia, serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+.font-display {
+  font-family: var(--font-serif);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes float-cloud-slow {
+  0%, 100% {
+    transform: translateY(0px) translateX(0px);
+  }
+  50% {
+    transform: translateY(-9px) translateX(12px);
+  }
+}
+
+@keyframes float-cloud-reverse {
+  0%, 100% {
+    transform: translateY(0px) translateX(0px);
+  }
+  50% {
+    transform: translateY(7px) translateX(-10px);
+  }
+}
+
+.animate-cloud {
+  animation: float-cloud-slow 12s ease-in-out infinite;
+}
+
+.animate-cloud-reverse {
+  animation: float-cloud-reverse 14s ease-in-out infinite;
+}
+
+/* Soft pastel pink custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(244, 162, 194, 0.5);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(235, 130, 173, 0.75);
+}
+
+/* Tối ưu hiệu năng: Chỉ render phần hữu hình (Native CSS Viewport Virtualization) */
+.message-viewport-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 85px;
+}
+
+/* Mobile touch & viewport optimizations */
+html, body {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+button, a, input, textarea, select {
+  touch-action: manipulation;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Dayo cloud-glass interface: preserve existing controls and their behavior. */
+.dayo-shell {
+  background: radial-gradient(ellipse at 15% 5%, #fff 0%, transparent 36%),
+    radial-gradient(ellipse at 90% 70%, #f8d9eb 0%, transparent 42%),
+    linear-gradient(145deg, #fff5fa, #fbeaf3 58%, #f6eafa);
+}
+.dark .dayo-shell {
+  background: radial-gradient(ellipse at 75% 0%, #493040, transparent 48%),
+    linear-gradient(145deg, #211723, #30202e 60%, #201621);
+}
+.dayo-header {
+  min-height: 70px;
+  padding-inline: clamp(14px, 2.2vw, 32px);
+  background: rgba(255, 250, 253, .72);
+  border-color: rgba(224, 178, 199, .42);
+  box-shadow: 0 8px 28px rgba(131, 75, 108, .05);
+  backdrop-filter: blur(24px) saturate(140%);
+}
+.dark .dayo-header { background: rgba(42, 27, 40, .78); }
+.dayo-brand { border: 0; margin-right: 18px; }
+.dayo-brand-mark {
+  display: flex; gap: 2px; padding: 9px;
+  border: 1px solid rgba(225, 156, 190, .36); border-radius: 15px;
+  color: #bd6f98; background: linear-gradient(135deg, #fff, #fce4f0);
+  box-shadow: 0 6px 18px rgba(184, 104, 144, .12);
+}
+.dayo-brand-name { color: #76465f; font-size: 19px; font-weight: 800; letter-spacing: -.06em; }
+.dark .dayo-brand-name { color: #f9d8e9; }
+.dayo-brand-name small { font-size: 10px; letter-spacing: .08em; font-weight: 600; text-transform: uppercase; }
+.dayo-header nav { gap: 5px; }
+.dayo-header nav button { border: 0; border-radius: 12px; padding: 9px 12px; }
+.dayo-header nav button[class*="font-semibold"] { background: rgba(236, 182, 207, .35); color: #844763; }
+.dark .dayo-header nav button[class*="font-semibold"] { background: #684354; color: #fff; }
+.dayo-main { padding: 14px 18px 18px; }
+.dayo-sidebar {
+  border: 1px solid rgba(225, 179, 202, .5);
+  border-radius: 24px;
+  background: rgba(255, 252, 254, .72);
+  box-shadow: 0 18px 50px rgba(123, 73, 104, .09), inset 0 1px rgba(255,255,255,.85);
+  backdrop-filter: blur(26px);
+}
+.dark .dayo-sidebar { background: rgba(45, 29, 43, .88); border-color: rgba(151, 99, 127, .4); }
+.dayo-chat {
+  margin-left: 14px; border: 1px solid rgba(225, 179, 202, .5); border-radius: 24px;
+  background: rgba(255, 251, 253, .48);
+  box-shadow: 0 18px 50px rgba(123, 73, 104, .07), inset 0 1px rgba(255,255,255,.8);
+  overflow: hidden; backdrop-filter: blur(12px);
+}
+.dark .dayo-chat { background: rgba(38, 25, 36, .63); border-color: rgba(151, 99, 127, .4); }
+.dayo-messages { scrollbar-gutter: stable; }
+.dayo-empty { gap: 14px; font-size: 13px; line-height: 1.7; }
+.dayo-illustration { width: min(320px, 80%); height: auto; overflow: visible; }
+.dayo-illustration-cloud { fill: rgba(255,255,255,.58); stroke: #eed4e2; stroke-width: 1.5; }
+.dayo-illustration-line { stroke: #a96f8c; stroke-width: 2.3; }
+.dark .dayo-illustration-cloud { fill: rgba(91, 57, 76, .55); stroke: #81576d; }
+.dark .dayo-illustration-line { stroke: #efc1d6; }
+.dayo-empty-title { font-family: var(--font-serif); font-size: clamp(23px, 2.7vw, 36px); font-weight: 600; letter-spacing: -.035em; color: #75465f; }
+.dark .dayo-empty-title { color: #f4d6e5; }
+.dayo-shell > svg { opacity: .35; pointer-events: none; }
+.dayo-header { background: rgba(255, 252, 254, .84); }
+.dayo-header nav button { color: #795267; font-weight: 600; }
+.dayo-header nav button[class*="font-semibold"] { background: #f5dce9; color: #783d5b; }
+.dayo-sidebar { background: rgba(255, 252, 254, .86); }
+.dayo-sidebar > div:nth-child(3) > div { border-color: transparent; background: transparent; }
+.dayo-chat { background: rgba(255, 253, 254, .75); }
+.dayo-messages { background: radial-gradient(ellipse at 50% 48%, rgba(255, 245, 251, .82), rgba(255, 255, 255, .1) 60%); }
+.dayo-empty-title { font-size: clamp(26px, 3vw, 40px); }
+.dark .dayo-header { background: rgba(42, 27, 40, .9); }
+.dark .dayo-header nav button { color: #e8ccda; }
+.dark .dayo-header nav button[class*="font-semibold"] { background: #684354; color: #fff; }
+.dark .dayo-sidebar { background: rgba(45, 29, 43, .94); }
+.dark .dayo-chat { background: rgba(38, 25, 36, .82); }
+.dark .dayo-messages { background: radial-gradient(ellipse at center, rgba(110, 60, 88, .22), transparent 70%); }
+.dayo-shell button:focus-visible, .dayo-shell input:focus-visible, .dayo-shell textarea:focus-visible, .dayo-shell select:focus-visible { outline: 2px solid #c15f91; outline-offset: 2px; }
+.dayo-library-heading { display: flex; padding: 26px 24px 8px; color: #70485d; font: 600 24px var(--font-serif); }
+.dark .dayo-library-heading { color: #f2d4e3; }
+.dayo-header { min-height: 76px; border-bottom: 0; box-shadow: none; }
+.dayo-brand { margin-right: 38px; }
+.dayo-header nav button { border-radius: 999px; padding: 11px 17px; }
+.dayo-main { padding: 10px 22px 22px; }
+.dayo-sidebar { border: 0; border-radius: 28px; box-shadow: 0 12px 42px rgba(126, 74, 101, .07); }
+.dayo-sidebar > div:nth-child(3) { border-bottom: 0; padding-top: 8px; }
+.dayo-chat { margin-left: 18px; border: 0; border-radius: 28px; background: rgba(255, 252, 254, .62); box-shadow: 0 12px 42px rgba(126, 74, 101, .07); }
+.dayo-messages { background: radial-gradient(ellipse at 50% 48%, rgba(249, 223, 237, .48), transparent 55%); }
+.dayo-empty { gap: 0; }
+.dayo-empty-title { margin-top: -5px; font-size: clamp(25px, 2.4vw, 34px); }
+.dayo-composer { margin: 0 24px 22px; padding: 15px; border: 1px solid rgba(223, 178, 199, .55); border-radius: 22px; background: rgba(255,255,255,.8); box-shadow: 0 10px 32px rgba(137, 85, 111, .08); }
+.dayo-composer textarea { background: transparent; border: 0; border-radius: 12px; }
+.dayo-composer textarea::placeholder { color: #9b7387; opacity: 1; }
+.dark .dayo-composer { background: rgba(53, 33, 48, .92); border-color: #68475a; }
+.dark .dayo-composer textarea::placeholder { color: #caa9b9; }
+@media (max-width: 767px) {
+  .dayo-header { min-height: 57px; padding: 7px 10px; }
+  .dayo-header > div:first-child { overflow: hidden; }
+  .dayo-header nav { min-width: 0; flex-shrink: 1; }
+  .dayo-header nav { gap: 1px; }
+  .dayo-header nav button { padding: 8px 9px; }
+  .dayo-header > div:last-child { gap: 3px; }
+  .dayo-db-status { display: none; }
+  .dayo-main { padding: 6px 6px max(6px, env(safe-area-inset-bottom)); }
+  .dayo-sidebar { border-radius: 0 24px 24px 0; }
+  .dayo-chat { margin: 0; border-radius: 20px; }
+  .dayo-chat > div:first-child { min-height: 54px; }
+  .dayo-chat form { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  .dayo-empty { padding-inline: 24px; }
+  .dayo-empty-title { font-size: 27px; }
+  .dayo-illustration { width: min(270px, 80%); }
+  .dayo-chat button { min-height: 36px; }
+  .dayo-sidebar { max-width: min(85vw, 320px); }
+  .dayo-library-heading { padding: 18px 20px 4px; font-size: 21px; }
+  .dayo-composer { margin: 0 8px 8px; padding: 10px; border-radius: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-cloud, .animate-cloud-reverse { animation: none; }
+}
+
+/* Dayo Studio: shared presentation for the workspace and feature screens. */
+.dayo-shell {
+  background: radial-gradient(circle at 82% 12%, #f6d8e8 0, transparent 30%),
+    radial-gradient(circle at 10% 95%, #f7deeb 0, transparent 30%), #fff8fb;
+}
+.dayo-backdrop { opacity: .16; }
+.dayo-header { margin: 14px 22px 0; min-height: 64px; padding: 8px 14px 8px 18px; border: 1px solid rgba(255,255,255,.9); border-radius: 20px; background: rgba(255,255,255,.66); box-shadow: 0 8px 30px rgba(112,64,91,.06); }
+.dayo-brand-mark { padding: 8px; background: #f9e8f0; box-shadow: none; }
+.dayo-brand { margin-right: 28px; }
+.dayo-header nav button { color: #76566a; font-size: 13px; }
+.dayo-header nav button[class*="font-semibold"] { background: #8f5272; color: #fff; }
+.dayo-main { padding: 14px 22px 22px; }
+.dayo-sidebar { width: 290px; background: rgba(255,255,255,.68); border: 1px solid rgba(255,255,255,.9); box-shadow: 0 14px 36px rgba(112,64,91,.06); }
+.dayo-library-heading { padding: 25px 23px 12px; font-size: 26px; }
+.dayo-sidebar > div:nth-child(3) { padding: 0 18px 13px; }
+.dayo-sidebar > div:nth-child(4) { padding: 4px 16px; }
+.dayo-sidebar > div:nth-child(4) > div { padding: 12px 4px; border: 0; border-radius: 0; border-bottom: 1px solid #f1dfe8; background: transparent; }
+.dayo-chat { background: rgba(255,255,255,.54); border: 1px solid rgba(255,255,255,.9); }
+.dayo-messages { background: radial-gradient(ellipse at center, rgba(250,228,239,.75), transparent 56%); }
+.dayo-empty-title { color: #70455d; letter-spacing: -.04em; }
+.dayo-composer { margin: 0 auto 24px; width: calc(100% - 48px); max-width: 960px; background: rgba(255,255,255,.86); }
+.dayo-page { border: 1px solid rgba(255,255,255,.9); border-radius: 28px; background: rgba(255,255,255,.62); backdrop-filter: blur(20px); }
+.dayo-page-title { font: 600 clamp(30px, 4vw, 44px)/1.1 var(--font-serif); letter-spacing: -.04em; color: #71475d; }
+.dayo-page > div > div:nth-child(2) { border: 0; padding: 0; }
+.dayo-page > div > div:nth-child(2) button { padding: 8px 0; border: 0; box-shadow: none; background: transparent; font-size: 13px; }
+.dayo-page input, .dayo-page textarea, .dayo-page select { max-width: 100%; }
+.dayo-page > div { max-width: 1120px; }
+.dayo-page input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), .dayo-page textarea, .dayo-page select, .dayo-modal input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), .dayo-modal textarea, .dayo-modal select { background: rgba(255,255,255,.8); border-color: #ead5e0; border-radius: 12px; color: #5c3a4b; }
+.dayo-page input::placeholder, .dayo-page textarea::placeholder, .dayo-modal input::placeholder, .dayo-modal textarea::placeholder { color: #987486; opacity: 1; }
+.dayo-settings-grid { grid-template-columns: minmax(0, 1.35fr) minmax(280px, 1fr); align-items: start; }
+.dayo-settings-section, .dayo-profile-section { border: 1px solid #efdee7; border-radius: 20px; background: rgba(255,255,255,.65); box-shadow: none; }
+.dayo-section-title { font: 600 23px var(--font-serif); color: #71475d; }
+.dayo-modal { background: rgba(67, 40, 57, .42); backdrop-filter: blur(8px); }
+.dayo-modal > div { max-height: calc(100dvh - 32px); overflow-y: auto; border: 1px solid rgba(255,255,255,.9); border-radius: 24px; background: rgba(255,250,253,.97); box-shadow: 0 24px 80px rgba(76, 42, 60, .2); }
+.dayo-modal h3 { font: 600 23px/1.2 var(--font-serif); }
+.dark .dayo-page input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), .dark .dayo-page textarea, .dark .dayo-page select, .dark .dayo-modal input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), .dark .dayo-modal textarea, .dark .dayo-modal select { background: #342331; border-color: #765064; color: #fbeaf2; }
+.dark .dayo-settings-section, .dark .dayo-profile-section, .dark .dayo-modal > div { background: #30202d; border-color: #765064; }
+.dark .dayo-section-title { color: #f4d9e6; }
+.dark .dayo-shell { background: radial-gradient(circle at 82% 12%, #503247, transparent 32%), #211721; }
+.dark .dayo-header, .dark .dayo-sidebar, .dark .dayo-chat, .dark .dayo-page { border-color: #634456; background: rgba(48,30,43,.86); }
+.dark .dayo-header nav button[class*="font-semibold"] { background: #a86b89; color: white; }
+.dark .dayo-page-title { color: #f4d9e6; }
+.dark .dayo-sidebar > div:nth-child(4) > div { border-color: #634456; }
+@media (max-width: 767px) {
+  .dayo-header { margin: 6px 6px 0; padding: 5px 7px; min-height: 52px; border-radius: 16px; }
+  .dayo-header nav button { padding: 8px; font-size: 12px; }
+  .dayo-main { padding: 6px 6px max(6px, env(safe-area-inset-bottom)); }
+  .dayo-sidebar { width: 320px; border-radius: 0 24px 24px 0; }
+  .dayo-chat { margin: 0; border-radius: 20px; }
+  .dayo-composer { width: calc(100% - 16px); margin: 0 8px 8px; }
+  .dayo-page { border-radius: 20px; }
+  .dayo-page-title { font-size: 30px; }
+  .dayo-settings-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .dayo-settings-section, .dayo-profile-section { padding: 16px; }
+  .dayo-settings-section input { min-width: 0; }
+  .dayo-modal { padding: 8px; }
+  .dayo-modal > div { max-height: calc(100dvh - 16px); padding: 18px; border-radius: 20px; }
+  .dayo-modal h3 { font-size: 20px; }
+  .dayo-page input:not([type="range"]), .dayo-page textarea, .dayo-page select, .dayo-modal input:not([type="range"]), .dayo-modal textarea, .dayo-modal select { font-size: 16px; }
+}
