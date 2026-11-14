@@ -5,10 +5,10 @@
     "uploaded_ui"
   ],
   "scripts": {
-    "dev": "bun --cwd uploaded_ui run dev",
-    "start": "bun --cwd uploaded_ui run start",
-    "build": "bun --cwd uploaded_ui run build",
-    "preview": "bun --cwd uploaded_ui run preview",
-    "lint": "bun --cwd uploaded_ui run lint"
+    "dev": "cd uploaded_ui && bun run dev",
+    "start": "cd uploaded_ui && bun run start",
+    "build": "cd uploaded_ui && bun run build",
+    "preview": "cd uploaded_ui && bun run preview",
+    "lint": "cd uploaded_ui && bun run lint"
   }
 }
