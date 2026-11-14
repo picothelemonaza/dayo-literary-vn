@@ -607,10 +607,12 @@ app.use((req, _res, next) => {
   const url = req.url || '';
   if (
     !url.startsWith('/api') &&
-    (url.startsWith('/roleplay') ||
-      url.startsWith('/health') ||
-      url.startsWith('/models') ||
-      url.startsWith('/sync'))
+    (url.startsWith('/roleplay/') ||
+      url === '/health' ||
+      url.startsWith('/health?') ||
+      url === '/models' ||
+      url.startsWith('/models/') ||
+      url.startsWith('/sync/'))
   ) {
     req.url = '/api' + url;
   }
