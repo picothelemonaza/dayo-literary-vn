@@ -1,0 +1,14 @@
+{
+  "name": "projectdayo",
+  "private": true,
+  "workspaces": [
+    "uploaded_ui"
+  ],
+  "scripts": {
+    "dev": "bun --cwd uploaded_ui run dev",
+    "start": "bun --cwd uploaded_ui run start",
+    "build": "bun --cwd uploaded_ui run build",
+    "preview": "bun --cwd uploaded_ui run preview",
+    "lint": "bun --cwd uploaded_ui run lint"
+  }
+}
