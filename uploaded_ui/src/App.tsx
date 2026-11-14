@@ -142,8 +142,7 @@ import { stripRandomTags } from './randomizer';
 type MainTab = 'workspace' | 'characters' | 'ai_settings' | 'profile' | 'database';
 
 export const isNoDbMode = typeof window !== 'undefined' && (
-  new URLSearchParams(window.location.search).get('nodb') === '1' ||
-  Boolean((window as any).__DAYO_NO_DB__)
+  new URLSearchParams(window.location.search).get('firebase') !== '1'
 );
 
 const maskApiKeyDisplay = (key: string): string => {
@@ -753,15 +752,29 @@ const classifyAiError = (raw: unknown): ClassifiedAiError => {
   };
 };
 
+const GUEST_SESSION: AccessSession = {
+  uid: 'local-guest',
+  username: 'guest',
+  role: 'admin',
+  loginAt: Date.now(),
+};
+
 export default function App() {
-  const [session, setSession] = useState<AccessSession | null>(null);
-  const [checked, setChecked] = useState(false);
+  const [session, setSession] = useState<AccessSession | null>(() => {
+    if (isNoDbMode) {
+      setAccountStorageScope(GUEST_SESSION.uid);
+      return GUEST_SESSION;
+    }
+    return null;
+  });
+  const [checked, setChecked] = useState(() => isNoDbMode);
   const [darkMode, setDarkMode] = useState(() => localStorage.getItem('rp_theme') === 'dark');
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     localStorage.setItem('rp_theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
   useEffect(() => {
+    if (isNoDbMode) return;
     let cancelled = false;
     fetchCurrentSession().then((restored) => {
       if (cancelled) return;
@@ -778,7 +791,7 @@ export default function App() {
     return () => { cancelled = true; };
   }, []);
   useEffect(() => {
-    if (!session) return;
+    if (isNoDbMode || !session) return;
     let cancelled = false;
     let locking = false;
     const lock = async () => {
@@ -1381,7 +1394,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   // Auth listener
   useEffect(() => {
     let cancelled = false;
-    if (!accessSession) {
+    if (isNoDbMode || !accessSession) {
       setAuthReady(false);
       return;
     }
