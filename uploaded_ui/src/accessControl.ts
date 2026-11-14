@@ -59,8 +59,13 @@ export async function loginWithPassword(usernameInput: string, password: string)
 }
 
 export async function fetchCurrentSession(): Promise<AccessSession | null> {
-  await authPersistenceReady;
-  await auth.authStateReady();
+  await Promise.race([
+    (async () => {
+      await authPersistenceReady;
+      await auth.authStateReady();
+    })(),
+    new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+  ]).catch(() => {});
 
   let response: Response;
   try {
