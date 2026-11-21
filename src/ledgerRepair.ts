@@ -101,7 +101,7 @@ export function parseLedgerBlock(raw: string): string | null {
     parsed.facts.length > 0 ||
     parsed.events.length > 0 ||
     parsed.actors.length > 0 ||
-    parsed.locations.length > 0;
+    parsed.locations.length > 0 || Boolean(parsed.threads?.length);
   return hasData ? block : null;
 }
 

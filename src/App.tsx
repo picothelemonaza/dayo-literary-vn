@@ -126,6 +126,7 @@ import { extractStoryMetadata, mergeMemoryItems, mergeWorld } from './storyMemor
 import {
   extractStoryState,
   mergeStoryStates,
+  stripStoryStateFromText,
   formatStoryStateForPrompt,
   checkStoryConsistency,
 } from './storyLedger';
@@ -483,7 +484,7 @@ function splitStoryStateBlocks(raw: string): { prose: string; blocks: string[] }
       parsed.facts.length > 0 ||
       parsed.events.length > 0 ||
       parsed.actors.length > 0 ||
-      parsed.locations.length > 0;
+      parsed.locations.length > 0 || Boolean(parsed.threads?.length);
     if (!hasData) continue;
     if (total + block.length > STORY_STATE_MAX_ATTACHED_CHARS) break;
     total += block.length;
@@ -567,17 +568,6 @@ async function readSseText(response: Response): Promise<{ text: string; usage: a
   for (const line of buffer.split('\n')) handle(line.trim());
   try { await reader.cancel(); } catch {}
   return { text, usage, finishReason };
-}
-
-// Strip <story_state> metadata (well-formed and still-open streaming fragments) from a single
-// message for TRANSPORT only — the persisted message retains its metadata. This keeps the ledger
-// out of the model's raw history (including after prompt-history compaction) so it surfaces only
-// through the formatted `storyState` system-prompt field. <note>/<world> are intentionally left in.
-function stripStoryStateFromText(text: string): string {
-  if (typeof text !== 'string') return '';
-  return text
-    .replace(/<story_state>[\s\S]*?<\/story_state>/gi, '')
-    .replace(/<story_state>[\s\S]*$/gi, '');
 }
 
 interface ClassifiedAiError {

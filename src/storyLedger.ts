@@ -104,12 +104,23 @@ export interface StoryLocation {
   source?: string;
 }
 
+export interface StoryThread {
+  id: string;
+  kind: 'appointment' | 'obligation' | 'object' | 'offscreen';
+  status: 'open' | 'resolved';
+  text: string;
+  source: string;
+  due?: string;
+  knownBy?: string[];
+}
+
 export interface StoryState {
   version: number;
   facts: StoryFact[];
   events: StoryEvent[];
   actors: StoryActor[];
   locations: StoryLocation[];
+  threads?: StoryThread[];
 }
 
 /** One entry of the history passed to `mergeStoryStates`. */
@@ -273,6 +284,27 @@ function parseLocation(raw: unknown): StoryLocation | null {
   return location;
 }
 
+function parseThreads(input: unknown): StoryThread[] {
+  if (!Array.isArray(input)) return [];
+  const threads: StoryThread[] = [];
+  for (const item of input.slice(0, 24)) {
+    if (!item || typeof item !== 'object') continue;
+    const { id, kind, status, text, source, due, knownBy } = item;
+    if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) continue;
+    if (kind !== 'appointment' && kind !== 'obligation' && kind !== 'object' && kind !== 'offscreen') continue;
+    if (status !== 'open' && status !== 'resolved') continue;
+    const description = capText(asString(text), 240);
+    const evidence = capText(asString(source), MAX_SOURCE_LENGTH);
+    if (!description || !evidence) continue;
+    const scope = Array.isArray(knownBy) ? [...new Set(knownBy
+      .filter((name): name is string => typeof name === 'string')
+      .map((name) => capText(name, MAX_NAME_LENGTH))
+      .filter(Boolean))].slice(0, MAX_KNOWNBY) : undefined;
+    threads.push({ id, kind, status, text: description, source: evidence, due: capText(asString(due), 80) || undefined, knownBy: scope });
+  }
+  return threads;
+}
+
 /** Parse the inside of one `<story_state>` tag into a fresh delta state. */
 function parseStateInner(inner: string): StoryState | null {
   let jsonText = trimText(inner);
@@ -328,6 +360,8 @@ function parseStateInner(inner: string): StoryState | null {
       if (parsed) state.locations.push(parsed);
     }
   }
+  const threads = parseThreads(r.threads);
+  if (threads.length) state.threads = threads;
   return state;
 }
 
@@ -406,6 +440,24 @@ function mergeInPlace(target: StoryState, delta: StoryState): void {
   for (const e of delta.events) upsertEvent(target.events, e);
   for (const a of delta.actors) upsertActor(target.actors, a);
   for (const l of delta.locations) upsertLocation(target.locations, l);
+  if (delta.threads?.length) {
+    const threads = new Map((target.threads ?? []).map((thread) => [thread.id, thread]));
+    for (const thread of delta.threads) {
+      const previous = threads.get(thread.id);
+      if (previous && (previous.kind !== thread.kind || previous.status === 'resolved' && thread.status === 'open')) continue;
+      threads.delete(thread.id);
+      threads.set(thread.id, {
+        ...thread,
+        due: thread.due ?? previous?.due,
+        knownBy: thread.knownBy ?? previous?.knownBy,
+      });
+    }
+    const items = [...threads.values()];
+    target.threads = [
+      ...items.filter(({ status }) => status === 'open').slice(-16),
+      ...items.filter(({ status }) => status === 'resolved').slice(-8),
+    ];
+  }
   capList(target.facts, MAX_FACTS);
   capList(target.events, MAX_EVENTS);
   capList(target.actors, MAX_ACTORS);
@@ -419,6 +471,7 @@ function cloneState(state: StoryState): StoryState {
     events: state.events.map((e) => ({ ...e, knownBy: e.knownBy ? [...e.knownBy] : e.knownBy })),
     actors: state.actors.map((a) => ({ ...a })),
     locations: state.locations.map((l) => ({ ...l })),
+    ...(state.threads ? { threads: state.threads.map((thread) => ({ ...thread, knownBy: thread.knownBy?.slice() })) } : {}),
   };
 }
 
@@ -530,33 +583,66 @@ function formatFactLine(
  * `(ghi nhận người biết: …; danh sách có thể thiếu)` and an empty/absent scope
  * becomes `(chưa rõ ai biết)`.
  */
+// Strip <story_state> metadata (well-formed and still-open streaming fragments) from a single
+// message for TRANSPORT only — the persisted message retains its metadata. This keeps the ledger
+// out of the model's raw history (including after prompt-history compaction) so it surfaces only
+// through the formatted `storyState` system-prompt field. <note>/<world> are intentionally left in.
+export function stripStoryStateFromText(text: string): string {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/<story_state>[\s\S]*?<\/story_state>/gi, '')
+    .replace(/<story_state>[\s\S]*$/gi, '');
+}
+
+export const STORY_STATE_PROMPT_LIMIT = 12_000;
+
+function boundedLedgerRows(rows: string[], budget: number): string[] {
+  const kept: string[] = [];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.length + 1 > budget) continue;
+    kept.push(row);
+    budget -= row.length + 1;
+  }
+  return kept.reverse();
+}
+
 export function formatStoryStateForPrompt(state: StoryState | null | undefined): string {
   const st = state ?? createEmptyStoryState();
   const lines: string[] = [];
 
   const hasAny =
-    st.events.length > 0 || st.facts.length > 0 || st.actors.length > 0 || st.locations.length > 0;
+    st.events.length > 0 || st.facts.length > 0 || st.actors.length > 0 || st.locations.length > 0 || Boolean(st.threads?.length);
   if (!hasAny) return '';
 
   lines.push(
     'TRẠNG THÁI TRUYỆN (tạm thời, do mô hình ghi nhận từ diễn biến — không phải sự thật đã xác minh, không phải kịch bản bắt buộc):'
   );
 
+  if (st.threads?.length) {
+    lines.push('Việc đã gieo có thể quay lại (ghi nhận từ lịch sử; giữ lịch và người biết, không tự giải quyết thay người chơi):');
+    const threadRows = (threads: StoryThread[]) => threads.map((thread) => {
+      const due = thread.due ? ` (mốc: ${thread.due})` : '';
+      const label = thread.status === 'resolved' ? 'đã khép' : 'đang mở';
+      return `- [${thread.id} / ${thread.kind} / ${label}] ${thread.text}${due} [nguồn: ${thread.source}] ${knownByLabel(thread.knownBy)}`;
+    });
+    lines.push(
+      ...boundedLedgerRows(threadRows(st.threads.filter((thread) => thread.status === 'open')), 3_600),
+      ...boundedLedgerRows(threadRows(st.threads.filter((thread) => thread.status === 'resolved')), 900),
+    );
+  }
+
   if (st.events.length) {
     lines.push('Sự kiện:');
-    for (const e of st.events) {
-      lines.push(`- ${formatFactLine(e.text, e.status, e.source, e.knownBy, e.location)}`);
-    }
+    lines.push(...boundedLedgerRows(st.events.map((e) => `- ${formatFactLine(e.text, e.status, e.source, e.knownBy, e.location)}`), 2_000));
   }
   if (st.facts.length) {
     lines.push('Dữ kiện do mô hình ghi nhận:');
-    for (const f of st.facts) {
-      lines.push(`- ${formatFactLine(f.text, f.status, f.source, f.knownBy, '')}`);
-    }
+    lines.push(...boundedLedgerRows(st.facts.map((f) => `- ${formatFactLine(f.text, f.status, f.source, f.knownBy, '')}`), 2_100));
   }
   if (st.actors.length) {
     lines.push('Nhân vật & hiện diện:');
-    for (const a of st.actors) {
+    const actors = st.actors.map((a) => {
       const label = MODEL_SOURCES.has(normalizeKey(a.source ?? ''))
         ? '[SUY ĐOÁN MÔ HÌNH] '
         : a.status === 'uncertain'
@@ -567,19 +653,21 @@ export function formatStoryStateForPrompt(state: StoryState | null | undefined):
       else if (a.presence === 'absent') parts.push('vắng mặt');
       if (a.location) parts.push(`(nơi: ${a.location})`);
       if (a.source) parts.push(`[nguồn: ${a.source}]`);
-      lines.push(`- ${parts.join(' ').trim()}`);
-    }
+      return `- ${parts.join(' ').trim()}`;
+    });
+    lines.push(...boundedLedgerRows(actors, 1_700));
   }
   if (st.locations.length) {
     lines.push('Địa điểm:');
-    for (const l of st.locations) {
+    const locations = st.locations.map((l) => {
       const label =
         l.status === 'confirmed' && !MODEL_SOURCES.has(normalizeKey(l.source ?? ''))
           ? ''
           : `[${confidenceLabel(l.status, l.source ?? '')}] `;
       const source = l.source ? ` [nguồn: ${l.source}]` : '';
-      lines.push(`- ${label}${l.name}${source}`);
-    }
+      return `- ${label}${l.name}${source}`;
+    });
+    lines.push(...boundedLedgerRows(locations, 1_200));
   }
 
   return lines.join('\n');

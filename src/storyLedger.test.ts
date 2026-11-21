@@ -209,3 +209,29 @@ test('empty inputs are safe', () => {
   assert.deepEqual(mergeStoryStates(null), createEmptyStoryState());
   assert.deepEqual(checkStoryConsistency('', createEmptyStoryState()), []);
 });
+
+test('open appointments survive 30 turns and a resolved appointment cannot be revived', () => {
+  const appointment = {
+    id: 'clock-pickup', kind: 'appointment', status: 'open',
+    text: 'Luu will collect the clock at the station', source: 'Luu set the appointment',
+    due: 'Friday 15:00', knownBy: ['Luu'],
+  };
+  const turn = (value: unknown) => ({ role: 'model', content: tag(value) });
+  const history = [turn({ version: 1, threads: [appointment] }),
+    ...Array.from({ length: 30 }, (_, i) => turn({
+      version: 1, events: [{ text: `Local event ${i}`, status: 'confirmed' }],
+    }))];
+  const before = mergeStoryStates(history);
+  assert.match(formatStoryStateForPrompt(before), /clock-pickup.*Friday 15:00.*Luu/);
+  const closed = { ...appointment, status: 'resolved', text: 'Luu collected the clock', due: undefined };
+  const after = mergeStoryStates([...history,
+    { role: 'user', content: tag({ threads: [{ ...appointment, status: 'resolved' }] }) },
+    turn({ threads: [closed] }), turn({ threads: [appointment] }),
+  ]);
+  assert.equal(after.threads?.length, 1);
+  assert.equal(after.threads?.[0].status, 'resolved');
+  assert.equal(after.threads?.[0].due, 'Friday 15:00');
+  assert.deepEqual(after.threads?.[0].knownBy, ['Luu']);
+  assert.equal(mergeStoryStates(history).threads?.[0].status, 'open');
+  assert.equal(extractStoryState(tag({ threads: [{ ...appointment, id: '../unsafe' }] })).threads, undefined);
+});

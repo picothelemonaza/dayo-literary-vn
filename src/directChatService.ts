@@ -5,7 +5,7 @@ import {
   resolveProviderBaseUrl,
 } from './promptEngine.js';
 import { buildMasterSystemInstruction, compactBudgetWithReminder, splitOutputContract, weaveTurnReminder } from '../systemPromptCore.js';
-import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, loadPromptPreset, sanitizePreset } from './promptPreset.js';
+import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, loadPromptPreset, sanitizePreset, type PromptPreset } from './promptPreset.js';
 import { applyVariationPrompt } from './variation.js';
 import { applyRandomizerPrompt } from './randomizer.js';
 import { isRoleplayRequest } from '../roleplayContext.js';
@@ -36,7 +36,7 @@ export interface RoleplayChatRequest {  directorEnabled?: boolean;
   };
   messages: Array<{ role: string; content: string }>;
   /** Preset người dùng; nếu có thì thắng localStorage (dùng khi đi qua proxy hoặc test). */
-  promptPreset?: { disabledSections?: string[]; extraInstructions?: string };
+  promptPreset?: PromptPreset;
   aiConfig: {
     provider?: string;
     model?: string;

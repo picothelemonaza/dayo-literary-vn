@@ -133,11 +133,12 @@ const chapter = buildMasterSystemInstruction({
   charList: [{ name: 'Vanya' }],
   preConfigMode: 'viet_chuong_dai',
 });
-assert.ok(chapter.includes('cảnh rất dài'));
-assert.ok(chapter.includes('câu văn chính xác'));
-assert.ok(chapter.includes('trước khi phải quyết định'));
+assert.ok(chapter.includes('triển khai nhiều nhịp'));
+assert.ok(chapter.includes('giữ giọng riêng'));
+assert.ok(chapter.includes('quyết định tiếp theo thuộc về người chơi'));
 assert.ok(!prompt.includes('tối thiểu 1.400 từ phần truyện mỗi lượt'));
-assert.ok(chapter.includes('tối thiểu 2.500 từ phần truyện mỗi lượt'));
+assert.ok(chapter.includes('Cảnh nhỏ có thể ngắn'));
+assert.ok(!chapter.includes('2.500'));
 assert.ok(!chapter.includes('tối thiểu 1.400 từ'));
 assert.ok(!splitOutputContract(prompt).outputContract.includes('tối thiểu 1.400 từ'));
 assert.ok(!prompt.includes('Đây là mức sàn chứ không phải mục tiêu lý tưởng'));

@@ -1167,6 +1167,9 @@ app.use(express.json({ limit: '10mb' }));
                     if (text) geminiTextChunkCount++;
                     res.write(`data: ${JSON.stringify({ text, heartbeat: Boolean(thought) })}\n\n`);
                   }
+                  if (candidate?.finishReason) {
+                    res.write(`data: ${JSON.stringify({ finishReason: candidate.finishReason })}\n\n`);
+                  }
                   if (candidate?.finishReason && candidate.finishReason !== 'STOP' && candidate.finishReason !== 'MAX_TOKENS') {
                     if (geminiTextChunkCount === 0) {
                       geminiHasError = true;

@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { fetchRoleplayStream, type RoleplayChatRequest } from './src/directChatService.js';
 import { app } from './apiApp.js';
+import { formatStoryStateForPrompt, mergeStoryStates, STORY_STATE_PROMPT_LIMIT, stripStoryStateFromText } from './src/storyLedger.js';
 
 test('direct and server preserve open-world lore, style and sampling across ordinary dialogue', async () => {
   const originalFetch = globalThis.fetch;
@@ -92,7 +93,7 @@ test('Gemini server proxy keeps established story context and bounded long-histo
     }
     if (urlStr.includes('generativelanguage.googleapis.com')) {
       payload = JSON.parse(options.body);
-      return new Response('data: {"candidates":[{"content":{"parts":[{"text":"A reply."}]}}]}\n\n', {
+      return new Response('data: {"candidates":[{"content":{"parts":[{"text":"A reply."}]},"finishReason":"MAX_TOKENS"}]}\n\n', {
         headers: { 'Content-Type': 'text/event-stream' },
       });
     }
@@ -110,6 +111,7 @@ test('Gemini server proxy keeps established story context and bounded long-histo
     });
     const streamText = await response.text();
     assert.ok(streamText.includes('A reply.'));
+    assert.match(streamText, /"finishReason":"MAX_TOKENS"/);
     assert.ok(payload.systemInstruction.parts[0].text.includes('Only Vanya knows the safe code.'));
     assert.ok(payload.systemInstruction.parts[0].text.includes('Midnight'));
     const total = payload.contents.reduce((sum: number, turn: any) => sum + turn.parts[0].text.length, 0);
@@ -346,6 +348,73 @@ test('Gemini proxy enables includeThoughts heartbeats on stream and propagates 5
     assert.equal(geminiCalls, 2, 'single-key Gemini stream should retry at most once');
     const errJson = await errRes.json();
     assert.ok(String(errJson.error).includes('503 UNAVAILABLE'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('late callbacks and current cast reach both provider routes in a crowded 24-turn story', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ messages: Array<{ role: string; content: string }> }> = [];
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  globalThis.fetch = (async (url, options) => {
+    if (String(url).startsWith('https://example.invalid/')) {
+      calls.push(JSON.parse(String(options?.body)));
+      return new Response('data: {"choices":[{"delta":{"content":"A scene."}}]}\n\ndata: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
+    return originalFetch(url, options);
+  }) as typeof fetch;
+  try {
+    const cases = [
+      { kind: 'appointment', label: 'Train station clock pickup', latest: 'I head to the station.' },
+      { kind: 'object', label: 'Someone borrowed the sealed compass', latest: 'Who last held the compass?' },
+      { kind: 'obligation', label: 'A ceasefire lasts until the bell', latest: 'I listen for the bell.' },
+    ];
+    for (const scenario of cases) {
+      const thread = { id: 'setup', kind: scenario.kind, status: 'open', text: scenario.label, due: 'Friday 15:00', source: 'witness', knownBy: ['Luu'] };
+      const opening = { role: 'model', content: `Opening. <story_state>${JSON.stringify({ threads: [thread] })}</story_state>` };
+      const history = [opening];
+      for (let i = 0; i < 24; i++) {
+        history.push({ role: 'user', content: `Player turn ${i}.` });
+        const facts = Array.from({ length: 6 }, (_, j) => ({ text: `fact-${i}-${j}: ${'observation '.repeat(28)}`, source: 'witness', status: 'confirmed' }));
+        const events = Array.from({ length: 6 }, (_, j) => ({ text: `event-${i}-${j}: ${'activity '.repeat(35)}`, source: 'witness', status: 'confirmed' }));
+        const actors = [{ name: 'LateActor', presence: 'present', location: 'East station', source: 'observed' }];
+        const locations = [{ name: 'East station', source: 'observed', status: 'confirmed' }];
+        history.push({ role: 'model', content: `Reply ${i}. ${'Ambient detail. '.repeat(420)}<story_state>${JSON.stringify({ facts, events, actors, locations })}</story_state>` });
+      }
+      history.push({ role: 'user', content: scenario.latest });
+      const storyState = formatStoryStateForPrompt(mergeStoryStates(history));
+      assert.ok(storyState.length <= STORY_STATE_PROMPT_LIMIT);
+      const request: RoleplayChatRequest = {
+        roleplayMode: 'roleplay', stream: true, storyState,
+        messages: history.map(({ role, content }) => ({ role, content: stripStoryStateFromText(content) })),
+        aiConfig: { provider: 'custom_openai', customBaseUrl: 'https://example.invalid/v1', model: 'test', apiKey: 'mock-only' },
+        promptPreset: { disabledSections: [], extraInstructions: "", randomizer: true },
+      };
+      await (await fetchRoleplayStream(request)).text();
+      const proxy: Response = await originalFetch(`http://127.0.0.1:${address.port}/api/roleplay/chat`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+      });
+      assert.equal(proxy.status, 200);
+      await proxy.text();
+      const [direct, proxied] = calls.slice(-2);
+      assert.ok(direct && proxied);
+      assert.equal(direct.messages[0].content, proxied.messages[0].content);
+      for (const call of [direct, proxied]) {
+        const prompt = call.messages[0].content;
+        assert.ok(prompt.includes(scenario.label), scenario.label);
+        assert.match(prompt, /setup.*Friday 15:00.*Luu/);
+        assert.match(prompt, /LateActor.*East station/);
+        assert.ok(call.messages.at(-1)?.content.includes(scenario.latest));
+      }
+    }
+    assert.equal(calls.length, 6);
   } finally {
     globalThis.fetch = originalFetch;
     await new Promise<void>((resolve) => server.close(() => resolve()));
