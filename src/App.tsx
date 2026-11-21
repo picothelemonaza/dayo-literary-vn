@@ -143,7 +143,7 @@ import { needsSummary, summarizeHistory, DEFAULT_SUMMARY_WINDOW, SUMMARY_MARKER 
 import { needsDigest, generateDigest, DIGEST_MARKER } from './storyDigest';
 import { parseLorebook, selectLoreEntries } from './worldInfo';
 import { repairStyleTics } from './sentenceRepair';
-import { findKnowledgeLeaks } from './knowledgeGuard';
+import { groundVisibleNarration } from './pointOfView';
 import { needsForwardNudge, FORWARD_NUDGE_INSTRUCTION } from './passiveEnding';
 import { stripRandomTags } from './randomizer';
 
@@ -2798,7 +2798,9 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       const storyLedger = splitStoryStateBlocks(accumulatedText);
       const parsedStory = extractCleanStoryText(storyLedger.prose, defaultSpeaker);
       if (!workspaceActiveRef.current || (!isNoDbMode && auth.currentUser?.uid !== effectiveUid)) return;
-      const aiReply = parsedStory.reply;
+      const aiReply = roleplayMode === 'roleplay'
+        ? groundVisibleNarration(parsedStory.reply)
+        : parsedStory.reply;
       if (!visibleStoryText(aiReply).trim()) throw new Error('AI returned no visible story text.');
       const aiEmotion = parsedStory.emotion || 'Tự nhiên';
       setCurrentEmotion(aiEmotion);
@@ -3816,7 +3818,9 @@ Sự kiện cốt lõi: "${cleanScenario}"
       const storyLedger = splitStoryStateBlocks(accumulatedText);
       const parsedStory = extractCleanStoryText(storyLedger.prose, defaultSpeaker);
       if (!workspaceActiveRef.current || (!isNoDbMode && auth.currentUser?.uid !== effectiveUid)) return;
-      const aiReply = parsedStory.reply;
+      const aiReply = roleplayMode === 'roleplay'
+        ? groundVisibleNarration(parsedStory.reply)
+        : parsedStory.reply;
       if (!visibleStoryText(aiReply).trim()) throw new Error('AI returned no visible story text.');
       const aiEmotion = parsedStory.emotion || 'Tự nhiên';
       setCurrentEmotion(aiEmotion);
