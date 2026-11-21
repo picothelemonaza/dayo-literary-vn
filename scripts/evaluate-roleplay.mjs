@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { extractStoryState, formatStoryStateForPrompt, mergeStoryStates, stripStoryStateFromText } from '../src/storyLedger.js';
@@ -89,14 +89,27 @@ const scenes = [
 ];
 const maxOutputTokens = 1_500;
 const model = process.env.DAYO_EVAL_MODEL?.trim();
-const apiKey = process.env.DAYO_EVAL_GEMINI_KEY?.trim();
+const provider = process.env.DAYO_EVAL_PROVIDER?.trim() || 'gemini';
+const apiKey = process.env.DAYO_EVAL_API_KEY?.trim() || process.env.DAYO_EVAL_GEMINI_KEY?.trim();
+const smoke = process.argv.includes('--smoke');
+const replay = process.argv.find((arg) => arg.startsWith('--replay='))?.slice('--replay='.length);
+const replayTurns = process.argv.find((arg) => arg.startsWith('--turns='))?.slice('--turns='.length);
+const checkpoints = new Map((replayTurns ?? '').split(',').filter(Boolean).map((entry) => {
+  const [id, turn] = entry.split(':');
+  return [id, Number(turn)];
+}));
+if ((replay && !checkpoints.size) || (!replay && checkpoints.size) || (replay && smoke)
+  || [...checkpoints].some(([id, turn]) => !scenes.some((scene) => scene.id === id
+    && Number.isInteger(turn) && turn > 0 && turn <= scene.turns.length))) {
+  throw new Error('Replay requires --replay=<report-directory> and --turns=<scene:turn,...>.');
+}
 
 if (process.argv.includes('--plan')) {
   console.log(JSON.stringify({ requests: scenes.reduce((count, scene) => count + scene.turns.length, 0), maxOutputTokens, scenes }, null, 2));
   process.exit(0);
 }
-if (!model || !apiKey) {
-  console.error('Set DAYO_EVAL_MODEL and DAYO_EVAL_GEMINI_KEY in the environment. Run with --plan to inspect the request count and scenes.');
+if (!model || !apiKey || !['gemini', 'apiz'].includes(provider)) {
+  console.error('Set DAYO_EVAL_MODEL, DAYO_EVAL_API_KEY and optionally DAYO_EVAL_PROVIDER (gemini or apiz) in the environment. Run with --plan to inspect the request count and scenes.');
   process.exit(2);
 }
 
@@ -105,7 +118,7 @@ const server = app.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const address = server.address();
 if (!address || typeof address === 'string') throw new Error('Evaluation server is unavailable.');
-const reportDir = resolve(process.argv[2] || 'quality-eval-results', new Date().toISOString().replace(/[:.]/g, '-'));
+const reportDir = resolve(process.argv.slice(2).find((arg) => !arg.startsWith('--')) || 'quality-eval-results', new Date().toISOString().replace(/[:.]/g, '-'));
 
 function getStreamReply(body) {
   const chunks = body.split('\n').filter((line) => line.startsWith('data: '));
@@ -125,12 +138,30 @@ function getStreamReply(body) {
 
 try {
   await mkdir(reportDir, { recursive: true });
-  for (const scene of scenes) {
+  const selected = smoke ? scenes.slice(0, 1) : replay ? scenes.filter((scene) => checkpoints.has(scene.id)) : scenes;
+  const results = await Promise.allSettled(selected.map(async (scene) => {
     const history = [];
     const transcript = [];
     let notes = [];
     let currentWorld;
-    for (const [i, content] of scene.turns.entries()) {
+    const startIndex = replay ? checkpoints.get(scene.id) - 1 : 0;
+    const lastIndex = replay ? startIndex + 1 : smoke ? 1 : scene.turns.length;
+    if (replay) {
+      const previous = JSON.parse(await readFile(resolve(replay, `${scene.id}.json`), 'utf8'));
+      if (previous.transcript.length < startIndex || previous.scene.seed !== scene.seed
+        || previous.transcript.slice(0, startIndex).some(({ player }, i) => player !== scene.turns[i])) {
+        throw new Error(`Recorded history does not match the replay checkpoint in ${scene.id}.`);
+      }
+      for (const turn of previous.transcript.slice(0, startIndex)) {
+        const priorReply = turn.raw ?? `${turn.narrative}<story_state>${JSON.stringify(turn.ledger)}</story_state>`;
+        history.push({ role: 'user', content: turn.player }, { role: 'model', content: priorReply });
+        const metadata = extractStoryMetadata(priorReply);
+        notes = mergeMemoryItems(notes, metadata.notes);
+        currentWorld = mergeWorld(currentWorld, metadata.world);
+      }
+    }
+    for (let i = startIndex; i < lastIndex; i++) {
+      const content = scene.turns[i];
       history.push({ role: 'user', content });
       const storyState = formatStoryStateForPrompt(mergeStoryStates(history));
       const response = await fetch(`http://127.0.0.1:${address.port}/api/roleplay/chat`, {
@@ -144,7 +175,7 @@ try {
           messages: history.map((message) => ({ ...message, content: stripStoryStateFromText(message.content) })),
           storyState, sessionLore: notes, currentWorld,
           promptPreset: { disabledSections: [], extraInstructions: '', randomizer: true, variation: 65 },
-          aiConfig: { provider: 'gemini', model, apiKey, maxTokens: maxOutputTokens },
+          aiConfig: { provider, model, apiKey, maxTokens: maxOutputTokens },
         }),
       });
       if (!response.ok) throw new Error(`Evaluation failed at ${scene.id}/${i + 1} (HTTP ${response.status}).`);
@@ -160,12 +191,14 @@ try {
       currentWorld = mergeWorld(currentWorld, metadata.world);
       const ledger = extractStoryState(reply.text);
       transcript.push({
-        turn: i + 1, player: content, narrative: stripStoryStateFromText(reply.text), ledger, finishReason: reply.finishReason,
+        turn: i + 1, player: content, raw: reply.text, narrative: stripStoryStateFromText(reply.text), ledger, finishReason: reply.finishReason,
       });
-      await writeFile(resolve(reportDir, `${scene.id}.json`), JSON.stringify({ scene, model, transcript }, null, 2));
-      console.log(`${scene.id} ${i + 1}/${scene.turns.length}`);
+      await writeFile(resolve(reportDir, `${scene.id}.json`), JSON.stringify({ scene, provider, model, transcript }, null, 2));
+      console.log(`${scene.id} ${i + 1}/${lastIndex}`);
     }
-  }
+  }));
+  const failed = results.filter((result) => result.status === 'rejected');
+  if (failed.length) throw new AggregateError(failed.map((result) => result.reason), 'Evaluation did not finish every scene.');
 } finally {
   await new Promise((done) => server.close(done));
 }

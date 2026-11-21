@@ -1601,6 +1601,10 @@ app.use(express.json({ limit: '10mb' }));
                         openAiChunkCount++;
                         res.write(`data: ${JSON.stringify({ text: textChunk, heartbeat: Boolean(thoughtChunk) })}\n\n`);
                       }
+                      const finishReason = choice?.finish_reason ?? json.delta?.stop_reason;
+                      if (typeof finishReason === 'string' && finishReason) {
+                        res.write(`data: ${JSON.stringify({ finishReason })}\n\n`);
+                      }
                     } catch {}
                   }
                 }
