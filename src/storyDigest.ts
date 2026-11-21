@@ -131,14 +131,39 @@ export async function generateDigest(params: {
   signal?: AbortSignal;
 }): Promise<string | null> {
   const { messages, throughTurn, config, signal } = params;
-  const key = resolveSummaryKey(config);
-  if (!key) return null;
-
   const provider = String(config.provider || '').toLowerCase();
+  const key = resolveSummaryKey(config);
+  const { system, user } = buildDigestPrompt(messages);
+
+  if (provider === 'gemini') {
+    try {
+      const res = await fetch('/api/gemini/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          apiKey: key,
+          model: String(config.model || 'gemini-3.8-flash').replace(/^req\//, ''),
+          systemInstruction: system,
+          contents: user,
+          temperature: 0.4,
+          maxOutputTokens: 900,
+        }),
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      const text = String(json?.text ?? '').trim();
+      const digest = parseDigest(text);
+      return digest ? formatDigest(digest, throughTurn) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!key) return null;
   const url = resolveProviderBaseUrl(provider, config.customBaseUrl, key);
   if (!url) return null;
 
-  const { system, user } = buildDigestPrompt(messages);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${key}`,

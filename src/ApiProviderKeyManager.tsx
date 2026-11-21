@@ -1,3 +1,4 @@
+import { workspaceStorage as localStorage } from './localDb.js';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Key,
@@ -84,7 +85,13 @@ export const ApiProviderKeyManager: React.FC<ApiProviderKeyManagerProps> = ({
   // Trạng thái Fetch Live Models Realtime
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [fetchModelError, setFetchModelError] = useState<string | null>(null);
-  const [onlyFreeFilter, setOnlyFreeFilter] = useState(currentProvider === 'openrouter');
+  const [onlyFreeFilter, setOnlyFreeFilter] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(`dayo_only_free_filter_${currentProvider}`);
+      if (saved !== null) return saved === 'true';
+    } catch {}
+    return false;
+  });
   const [searchModelQuery, setSearchModelQuery] = useState('');
 
   // Cache danh sách model theo provider (Version v5)
@@ -128,7 +135,12 @@ export const ApiProviderKeyManager: React.FC<ApiProviderKeyManagerProps> = ({
   useEffect(() => {
     setSearchModelQuery('');
     setFetchModelError(null);
-    setOnlyFreeFilter(currentProvider === 'openrouter');
+    try {
+      const savedFilter = localStorage.getItem(`dayo_only_free_filter_${currentProvider}`);
+      setOnlyFreeFilter(savedFilter !== null ? savedFilter === 'true' : false);
+    } catch {
+      setOnlyFreeFilter(false);
+    }
 
     try {
       localStorage.removeItem('dayo_models_cache_stali');
@@ -303,7 +315,17 @@ export const ApiProviderKeyManager: React.FC<ApiProviderKeyManagerProps> = ({
       (k) => k.provider === provId && k.isActive !== false
     );
 
-    const defaultModel = meta?.models[0]?.id || 'gemini-3.8-flash';
+    let savedModelForProv = '';
+    try {
+      savedModelForProv = localStorage.getItem(`dayo_ai_model_${provId}`) || '';
+    } catch {}
+    const defaultModel = savedModelForProv || meta?.models[0]?.id || 'gemini-3.8-flash';
+
+    try {
+      localStorage.setItem('dayo_ai_provider', provId);
+      localStorage.setItem('dayo_ai_model', defaultModel);
+      localStorage.setItem(`dayo_ai_model_${provId}`, defaultModel);
+    } catch {}
 
     const updatedProfile: UserProfileData = {
       ...userProfile,
@@ -577,7 +599,13 @@ export const ApiProviderKeyManager: React.FC<ApiProviderKeyManagerProps> = ({
             {freeCount > 0 && (
               <button
                 type="button"
-                onClick={() => setOnlyFreeFilter(!onlyFreeFilter)}
+                onClick={() => {
+                  const next = !onlyFreeFilter;
+                  setOnlyFreeFilter(next);
+                  try {
+                    localStorage.setItem(`dayo_only_free_filter_${currentProvider}`, String(next));
+                  } catch {}
+                }}
                 className={`px-2 py-1 rounded-xl text-[10px] font-medium transition-colors cursor-pointer border ${
                   onlyFreeFilter
                     ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
@@ -654,15 +682,22 @@ export const ApiProviderKeyManager: React.FC<ApiProviderKeyManagerProps> = ({
             type="text"
             placeholder="VD: claude-3-5-sonnet-20241022, deepseek-chat, gpt-4o, claude-3-opus..."
             value={userProfile.aiConfig.model || ''}
-            onChange={(e) =>
+            onChange={(e) => {
+              const cleanModel = e.target.value.trim().replace(/^req\//, '');
+              try {
+                if (cleanModel) {
+                  localStorage.setItem('dayo_ai_model', cleanModel);
+                  localStorage.setItem(`dayo_ai_model_${currentProvider}`, cleanModel);
+                }
+              } catch {}
               onChangeProfile({
                 ...userProfile,
                 aiConfig: {
                   ...userProfile.aiConfig,
-                  model: e.target.value.trim().replace(/^req\//, ''),
+                  model: cleanModel,
                 },
-              })
-            }
+              });
+            }}
             className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#1E1219] border border-[#F5C6DA] dark:border-[#523042] font-mono text-xs text-[#5C3A47] dark:text-white focus:outline-none focus:ring-1 focus:ring-[#E58BB1]"
           />
         </div>
@@ -674,11 +709,16 @@ export const ApiProviderKeyManager: React.FC<ApiProviderKeyManagerProps> = ({
             value={userProfile.aiConfig.model || ''}
             onChange={(e) => {
               if (e.target.value) {
+                const cleanModel = e.target.value.replace(/^req\//, '');
+                try {
+                  localStorage.setItem('dayo_ai_model', cleanModel);
+                  localStorage.setItem(`dayo_ai_model_${currentProvider}`, cleanModel);
+                } catch {}
                 onChangeProfile({
                   ...userProfile,
                   aiConfig: {
                     ...userProfile.aiConfig,
-                    model: e.target.value.replace(/^req\//, ''),
+                    model: cleanModel,
                   },
                 });
               }
@@ -686,6 +726,13 @@ export const ApiProviderKeyManager: React.FC<ApiProviderKeyManagerProps> = ({
             className="w-full px-3 py-2 rounded-xl bg-[#FFF5F8] dark:bg-[#1E1219] border border-[#F5C6DA] dark:border-[#523042] text-xs text-[#5C3A47] dark:text-white cursor-pointer"
           >
             <option value="">-- Bấm để chọn nhanh model mẫu --</option>
+            {userProfile.aiConfig.model &&
+              !STALI_REQUESTED_MODELS.some((sm) => sm.id === userProfile.aiConfig.model) &&
+              !filteredModels.some((fm) => fm.id === userProfile.aiConfig.model) && (
+                <option value={userProfile.aiConfig.model}>
+                  {userProfile.aiConfig.model} (Đang chọn)
+                </option>
+              )}
             <optgroup label="✨ 37 Model Stali / Proxy VN (Đầy Đủ Theo Yêu Cầu)">
               {STALI_REQUESTED_MODELS.map((m) => (
                 <option key={m.id} value={m.id}>

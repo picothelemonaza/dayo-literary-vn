@@ -1,15 +1,10 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, setPersistence, browserLocalPersistence } from 'firebase/auth';
-import { initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-export const db = firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
-  ? initializeFirestore(app, { ignoreUndefinedProperties: true }, firebaseConfig.firestoreDatabaseId)
-  : initializeFirestore(app, { ignoreUndefinedProperties: true });
-export const auth = getAuth(app);
-export const authPersistenceReady = setPersistence(auth, browserLocalPersistence);
-export const googleProvider = new GoogleAuthProvider();
+// Local-only mode: do not eagerly initialize Firebase App, Auth, or Firestore on import.
+export const db: any = null;
+export const auth: any = { currentUser: null };
+export const authPersistenceReady: Promise<void> = Promise.resolve();
+export const googleProvider: any = null;
 export { firebaseConfig };
 
 export enum OperationType {
@@ -99,7 +94,7 @@ export function handleFirestoreError(
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth.currentUser?.providerData?.map((provider: any) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -118,8 +113,7 @@ export async function testFirestoreConnection(): Promise<{
 }> {
   const start = performance.now();
   try {
-    if (!auth.currentUser) throw new Error('Sign-in required.');
-    await getDocFromServer(doc(db, 'users', auth.currentUser.uid));
+    if (!db || !auth.currentUser) throw new Error('Local-only mode: Firestore disabled.');
     const latencyMs = Math.round(performance.now() - start);
     recordDbOperation({
       operation: 'probe',

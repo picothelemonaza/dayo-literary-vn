@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   applyRandomizerPrompt,
-  buildTagInstruction,
+  buildSceneOpportunity,
   clampRange,
   RANDOM_TAGS,
   resolveTags,
@@ -31,13 +31,6 @@ assert.equal(overridden.find((t) => t.key === 'region')!.range, 300);
 assert.equal(overridden.find((t) => t.key === 'location')!.range, 5);
 assert.equal(overridden.find((t) => t.key === 'time')!.range, 120, 'unset keys keep defaults');
 
-// 4. The instruction teaches the actual algorithm: build N, index first, equal odds, no bias.
-const instruction = buildTagInstruction(resolveTags({ region: 200 }));
-assert.ok(instruction.includes('<region,range=200>'));
-for (const phrase of ['NGẦM', 'xác suất bằng nhau', '[1..range]', 'Cấm lấy ứng viên đầu danh sách', '<story_state>', 'KHÔNG ĐƯỢC IN RA']) {
-  assert.ok(instruction.includes(phrase), `missing rule: ${phrase}`);
-}
-
 // 5. Leaked tags are stripped from prose; real story tags survive.
 assert.equal(stripRandomTags('Trời lạnh. <region,range=200> Cô ấy mở cửa.'), 'Trời lạnh. Cô ấy mở cửa.');
 assert.equal(stripRandomTags('<event,range=150>'), '');
@@ -52,16 +45,15 @@ assert.equal(applyRandomizerPrompt(prompt, {}, options), prompt);
 assert.equal(applyRandomizerPrompt(prompt, { randomizer: false }, options), prompt);
 assert.equal(applyRandomizerPrompt('Bạn là trợ lý.', { randomizer: true }, options), 'Bạn là trợ lý.');
 
-const injected = applyRandomizerPrompt(prompt, { randomizer: true }, options);
-assert.ok(injected.includes('[TAG QUAY NGẪU NHIÊN'));
-assert.ok(injected.includes('<region,range=200>'));
-assert.ok(injected.indexOf('[TAG QUAY NGẪU NHIÊN') < injected.indexOf('HỢP ĐỒNG ĐẦU RA'));
-assert.ok(injected.trimEnd().endsWith('nội dung'), 'contract body must stay last');
-assert.equal(injected, applyRandomizerPrompt(prompt, { randomizer: true }, options), 'no client-side randomness');
-
-// 7. Custom ranges flow through the preset path.
-const custom = applyRandomizerPrompt(prompt, { randomizer: true, randomRanges: { region: 300 } }, options);
-assert.ok(custom.includes('<region,range=300>'));
-assert.ok(custom.includes('<time,range=120>'));
-
-console.log('randomizer tests passed');
+const histories = Array.from({ length: 32 }, (_, index) => [{ role: 'user', content: `Turn ${index}` }]);
+const outputs = histories.map((messages) => buildSceneOpportunity(messages));
+assert.ok(outputs.some(Boolean));
+assert.ok(outputs.includes(''), 'some turns should have no opportunity');
+assert.ok(new Set(outputs.filter(Boolean)).size > 1, 'opportunity changes with the scene');
+const messages = histories[outputs.findIndex(Boolean)];
+const injected = applyRandomizerPrompt(prompt, { randomizer: true }, { ...options, messages });
+assert.ok(injected.includes(buildSceneOpportunity(messages)));
+assert.equal(injected.split(buildSceneOpportunity(messages)).length, 2);
+assert.ok(injected.indexOf(buildSceneOpportunity(messages)) < injected.indexOf(options.contractMarker));
+assert.equal(injected, applyRandomizerPrompt(prompt, { randomizer: true }, { ...options, messages }));
+assert.ok(!injected.includes('range='));

@@ -1,3 +1,4 @@
+import { workspaceStorage as localStorage } from './localDb.js';
 import React from 'react';
 import { CharacterData, AiConfig, ApiProviderType, BareBoneData } from './types';
 
@@ -187,9 +188,11 @@ export const SUPPORTED_PROVIDERS: ProviderMeta[] = [
 export const DEFAULT_AI_CONFIG: AiConfig = {
   model: 'gemini-3.8-flash',
   provider: 'gemini',
-  temperature: 0.85,
-  topP: 0.92,
-  topK: 40,
+  temperature: 1.0,
+  topP: 0.95,
+  topK: 64,
+  frequencyPenalty: 0.25,
+  presencePenalty: 0.2,
   responseStyle: 'novel',
   maxTokens: 64000,
   apiKey: typeof window !== 'undefined' ? (localStorage.getItem('dayo_user_gemini_api_key') || '') : '',

@@ -86,6 +86,9 @@ for (const obsolete of ['boxing ngầm', '4–8 lượt', 'duy trì nhịp kể 
 }
 assert.ok(!prompt.includes('Độ dài tối thiểu 9 đoạn văn'));
 assert.ok(!prompt.includes('Nhân vật mới xuất hiện tối đa một người'));
+assert.ok(!prompt.includes('tối thiểu 1.400 từ phần truyện'));
+assert.ok(!prompt.includes('Mỗi lượt phải luôn có ít nhất một biến số ngẫu nhiên'));
+assert.ok(!prompt.includes('Luôn cài cắm mưu mẹo'));
 assert.ok(prompt.includes('Văn phong súc tích'));
 assert.ok(prompt.includes('không tự gán chấn thương'));
 assert.ok(prompt.includes('câu hỏi tiền giả định'));
@@ -133,11 +136,11 @@ const chapter = buildMasterSystemInstruction({
 assert.ok(chapter.includes('cảnh rất dài'));
 assert.ok(chapter.includes('câu văn chính xác'));
 assert.ok(chapter.includes('trước khi phải quyết định'));
-assert.ok(prompt.includes('tối thiểu 1.400 từ phần truyện mỗi lượt'));
+assert.ok(!prompt.includes('tối thiểu 1.400 từ phần truyện mỗi lượt'));
 assert.ok(chapter.includes('tối thiểu 2.500 từ phần truyện mỗi lượt'));
 assert.ok(!chapter.includes('tối thiểu 1.400 từ'));
-assert.ok(splitOutputContract(prompt).outputContract.includes('tối thiểu 1.400 từ'));
-assert.ok(prompt.includes('Đây là mức sàn chứ không phải mục tiêu lý tưởng'));
+assert.ok(!splitOutputContract(prompt).outputContract.includes('tối thiểu 1.400 từ'));
+assert.ok(!prompt.includes('Đây là mức sàn chứ không phải mục tiêu lý tưởng'));
 assert.ok(prompt.includes('Kéo dài bằng tuyến của nhân vật khác'), 'length must come from other threads, not the player');
 assert.ok(prompt.includes('Nếu người chơi yêu cầu ngắn rõ ràng, ưu tiên yêu cầu đó'));
 

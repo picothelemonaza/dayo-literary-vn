@@ -1,3 +1,4 @@
+import { workspaceStorage } from './localDb.js';
 /**
  * Prompt as data — tầng cấu hình mỏng, không chép lại nội dung.
  *
@@ -86,7 +87,7 @@ export function sanitizePreset(input: unknown): PromptPreset {
 
 export function loadPromptPreset(storage?: Pick<Storage, 'getItem'> | null): PromptPreset {
   try {
-    const raw = (storage ?? (typeof localStorage !== 'undefined' ? localStorage : null))?.getItem(PROMPT_PRESET_KEY);
+    const raw = (storage ?? workspaceStorage)?.getItem(PROMPT_PRESET_KEY);
     if (!raw) return EMPTY_PRESET;
     return sanitizePreset(JSON.parse(raw));
   } catch {
@@ -96,7 +97,7 @@ export function loadPromptPreset(storage?: Pick<Storage, 'getItem'> | null): Pro
 
 export function savePromptPreset(preset: PromptPreset, storage?: Pick<Storage, 'setItem'> | null): void {
   try {
-    (storage ?? (typeof localStorage !== 'undefined' ? localStorage : null))?.setItem(PROMPT_PRESET_KEY, JSON.stringify(preset));
+    (storage ?? workspaceStorage)?.setItem(PROMPT_PRESET_KEY, JSON.stringify(preset));
   } catch {
     /* storage full or blocked: preset is optional, never break the chat */
   }

@@ -1,8 +1,8 @@
+import { workspaceStorage as localStorage } from './localDb.js';
 import {
   DEFAULT_COMPACT_BUDGET,
   compactChatHistory,
   resolveProviderBaseUrl,
-  resolveGeminiModel,
 } from './promptEngine.js';
 import { buildMasterSystemInstruction, compactBudgetWithReminder, splitOutputContract, weaveTurnReminder } from '../systemPromptCore.js';
 import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, loadPromptPreset, sanitizePreset } from './promptPreset.js';
@@ -10,7 +10,6 @@ import { applyVariationPrompt } from './variation.js';
 import { applyRandomizerPrompt } from './randomizer.js';
 import { isRoleplayRequest } from '../roleplayContext.js';
 import { buildStopSequences } from './stopSequences.js';
-import { thinkingConfigFor } from './thinkingConfig.js';
 
 export interface RoleplayChatRequest {  directorEnabled?: boolean;
   roleplayMode?: 'roleplay' | 'chat';
@@ -131,18 +130,13 @@ export async function fetchRoleplayStream(
     }
   }
 
-  // Nếu client không có API key (dùng key từ .env trên server), bắt buộc gọi qua serverless proxy
-  if (candidateKeys.length === 0) {
-    console.info('ℹ️ [AI ROUTE]: Không có client API key, sử dụng máy chủ proxy /api/roleplay/chat');
+  // Luôn định tuyến Gemini hoặc các request không có client API key qua máy chủ proxy /api/roleplay/chat
+  if (provider === 'gemini' || candidateKeys.length === 0) {
     return executeProxyFetch(req, signal);
   }
 
   try {
-    if (provider === 'gemini') {
-      return await executeDirectGeminiFetch(req, candidateKeys, signal);
-    } else {
-      return await executeDirectOpenAiFetch(req, candidateKeys, signal);
-    }
+    return await executeDirectOpenAiFetch(req, candidateKeys, signal);
   } catch (err: any) {
     if (signal?.aborted) {
       throw err;
@@ -154,11 +148,12 @@ export async function fetchRoleplayStream(
 
 async function executeProxyFetch(req: RoleplayChatRequest, signal?: AbortSignal): Promise<Response> {
   // Proxy dựng prompt ở server nên không đọc được localStorage: preset phải đi kèm trong body.
+  const effectivePreset = req.promptPreset ? sanitizePreset(req.promptPreset) : loadPromptPreset();
   return fetch('/api/roleplay/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
-    body: JSON.stringify({ ...req, promptPreset: loadPromptPreset() }),
+    body: JSON.stringify({ ...req, promptPreset: effectivePreset }),
   });
 }
 
@@ -183,10 +178,11 @@ export interface PromptPreview {
  * actually receives can be inspected instead of inferred.
  */
 export async function fetchPromptPreview(req: RoleplayChatRequest): Promise<PromptPreview> {
+  const effectivePreset = req.promptPreset ? sanitizePreset(req.promptPreset) : loadPromptPreset();
   const response = await fetch('/api/roleplay/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...req, preview: true, stream: false, promptPreset: loadPromptPreset() }),
+    body: JSON.stringify({ ...req, preview: true, stream: false, promptPreset: effectivePreset }),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
@@ -221,7 +217,7 @@ async function executeDirectOpenAiFetch(
   if (candidateKeys[0]?.startsWith('sk-stali-') && provider !== 'stali') {
     provider = 'stali';
   }
-  const isStali = provider === 'stali' || candidateKeys.some(k => k.startsWith('sk-stali-')) || Boolean(req.aiConfig?.apiKey?.startsWith('sk-stali-'));
+  const isStali = provider === 'stali' || Boolean(candidateKeys[0]?.startsWith('sk-stali-')) || Boolean(req.aiConfig?.apiKey?.startsWith('sk-stali-'));
 
   const {
     character,
@@ -268,6 +264,7 @@ async function executeDirectOpenAiFetch(
     charList,
     userPersona,
     sessionLore: isFreeChat ? [] : sessionLore,
+    recentContext: Array.isArray(messages) ? messages.slice(-5).map((message: { content: string }) => String(message?.content ?? "").slice(-1200)).join("\n") : "",
     storyState: isFreeChat ? undefined : storyState,
     responseStyle,
     maxTokens,
@@ -290,7 +287,7 @@ async function executeDirectOpenAiFetch(
       { contractMarker: CONTRACT_MARKER, characterNames: charList.map((c) => c.name) }
     ),
     promptPreset,
-    { contractMarker: CONTRACT_MARKER }
+    { contractMarker: CONTRACT_MARKER, messages }
   );
 
   const shouldAutoCompact = aiConfig?.autoCompact !== false;
@@ -324,7 +321,7 @@ async function executeDirectOpenAiFetch(
     ...weaveTurnReminder(processedMessages.map((m: { role: string; content: string }) => ({
       role: (m.role === 'model' || m.role === 'assistant') ? 'assistant' : 'user',
       content: String(m.content || ''),
-    }))),
+    })), !isFreeChat),
   ];
 
   if (outputContract) {
@@ -474,156 +471,6 @@ async function executeDirectOpenAiFetch(
   throw lastError || new Error(`Không thể kết nối trực tiếp tới ${provider.toUpperCase()}`);
 }
 
-/**
- * Xử lý Direct Fetch cho Google Gemini REST API
- */
-async function executeDirectGeminiFetch(
-  req: RoleplayChatRequest,
-  candidateKeys: string[],
-  signal?: AbortSignal
-): Promise<Response> {
-  const {
-    character,
-    characters,
-    userPersona,
-    messages,
-    aiConfig,
-    sessionLore,
-    storyState,
-    currentWorld,
-    bareBones,
-    scenarioStartSeed,
-    preConfigMode = 'chat_rp',
-    pureRandom = false,
-    loreInjections,
-  } = req;
-
-  const hasSpecifiedCharacters =
-    (Array.isArray(characters) && characters.length > 0) || Boolean(character && character.name);
-  const isFreeChat = !isRoleplayRequest(req);
-  const hasScenarioOrRoleplay = !isFreeChat;
-
-  const charList = hasSpecifiedCharacters
-    ? (Array.isArray(characters) && characters.length > 0 ? characters : [character])
-    : hasScenarioOrRoleplay
-      ? [{ id: 'world_actor', name: 'Nhân vật thế giới', title: 'Người trong thực tại mở', personality: 'Thực thể độc lập, có mục tiêu, giới hạn và quan hệ riêng', scenario: scenarioStartSeed || 'Hiện diện trong không-thời gian mở cùng người chơi.', systemPrompt: 'Thực thể sống động trong thế giới mở, phản ứng theo quy luật bối cảnh và những điều bản thân biết.' }]
-      : [{ id: 'ai_assistant', name: 'AI', personality: 'Thông thái, chân thành.', scenario: 'Trò chuyện tự do cùng người dùng.' }];
-
-  let temperature = typeof aiConfig?.temperature === 'number'
-    ? Math.min(2, Math.max(0, aiConfig.temperature))
-    : (isFreeChat ? 0.7 : (pureRandom ? 1.15 : 0.85));
-  let topP = typeof aiConfig?.topP === 'number' ? Math.min(1, Math.max(0, aiConfig.topP)) : (pureRandom ? 0.98 : 0.92);
-  let topK = typeof aiConfig?.topK === 'number' ? Math.min(100, Math.max(1, Math.round(aiConfig.topK))) : (pureRandom ? 80 : 40);
-  if (pureRandom) {
-    temperature = Math.max(temperature, 1.15);
-    topP = 0.98;
-    topK = 80;
-  }
-  const responseStyle = aiConfig?.responseStyle || 'novel';
-  const rawMaxTokens = typeof aiConfig?.maxTokens === 'number' && aiConfig.maxTokens >= 128 ? aiConfig.maxTokens : 64000;
-  const maxTokens = rawMaxTokens;
-
-  const systemInstruction = buildMasterSystemInstruction({
-    charList,
-    userPersona,
-    sessionLore: isFreeChat ? [] : sessionLore,
-    storyState: isFreeChat ? undefined : storyState,
-    responseStyle,
-    maxTokens,
-    currentWorld: isFreeChat ? undefined : currentWorld,
-    isFreeChat,
-    bareBones: Array.isArray(bareBones) ? bareBones : [],
-    scenarioStartSeed: typeof scenarioStartSeed === 'string' ? scenarioStartSeed.trim() : undefined,
-    preConfigMode,
-    pureRandom,
-    loreInjections: Array.isArray(loreInjections) ? loreInjections : [],
-  });
-
-  // Preset người dùng: bật/tắt mục và chèn chỉ thị riêng (đặt ngay trước hợp đồng đầu ra).
-  const promptPreset = req.promptPreset ? sanitizePreset(req.promptPreset) : loadPromptPreset();
-  const effectiveSystemInstruction = applyRandomizerPrompt(
-    applyVariationPrompt(
-      applyPromptPreset(systemInstruction, promptPreset),
-      promptPreset,
-      messages,
-      { contractMarker: CONTRACT_MARKER, characterNames: charList.map((c) => c.name) }
-    ),
-    promptPreset,
-    { contractMarker: CONTRACT_MARKER }
-  );
-
-  const shouldAutoCompact = aiConfig?.autoCompact !== false;
-  const compactWindow = typeof aiConfig?.compactWindow === 'number' && aiConfig.compactWindow >= 6
-    ? Math.round(aiConfig.compactWindow)
-    : 14;
-
-  const { processedMessages } = shouldAutoCompact
-    ? compactChatHistory(messages, compactWindow, compactBudgetWithReminder(DEFAULT_COMPACT_BUDGET, compactWindow))
-    : { processedMessages: messages.slice(-2500) };
-
-  const selectedModel = resolveGeminiModel(aiConfig?.model);
-
-  const formattedContents = weaveTurnReminder(processedMessages.map((m: { role: string; content: string }) => ({
-    role: (m.role === 'model' || m.role === 'assistant') ? 'model' : 'user',
-    content: String(m.content || ''),
-  }))).map((m) => ({ role: m.role, parts: [{ text: m.content }] }));
-
-  let lastError: Error | null = null;
-
-  for (let kIdx = 0; kIdx < candidateKeys.length; kIdx++) {
-    const usedKey = candidateKeys[kIdx];
-    const endpointUrl = `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:streamGenerateContent?alt=sse`;
-
-    const geminiPayload = {
-      contents: formattedContents,
-      systemInstruction: { parts: [{ text: effectiveSystemInstruction }] },
-      generationConfig: {
-        temperature,
-        topP,
-        topK,
-        maxOutputTokens: Math.min(131072, Math.max(128, maxTokens)),
-        stopSequences: buildStopSequences(userPersona?.personaName, charList.map((c) => c.name)),
-        ...(thinkingConfigFor(selectedModel) ? { thinkingConfig: thinkingConfigFor(selectedModel) } : {}),
-      },
-    };
-
-    try {
-      console.info(`🚀 [DIRECT GEMINI FETCH]: Kết nối trực tiếp Google Generative Language API (${selectedModel})`);
-      const resp = await fetch(endpointUrl, {
-        method: 'POST',
-         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': usedKey },
-        body: JSON.stringify(geminiPayload),
-        signal,
-      });
-
-      if (!resp.ok) {
-        if (isRotatableStatus(resp.status) && kIdx < candidateKeys.length - 1) {
-          console.warn(`🔄 [GEMINI KEY ROTATION]: Key ${kIdx + 1} gặp lỗi ${resp.status}, tự động đổi key tiếp theo...`);
-          continue;
-        }
-        const errText = await resp.text().catch(() => '');
-        throw new Error(`[GEMINI ${resp.status}] ${errText || resp.statusText}`);
-      }
-
-      if (!resp.body) throw new Error('Không nhận được body luồng từ Gemini API.');
-
-      const transformedStream = transformGeminiStreamToDayoStream(resp.body, selectedModel);
-      return new Response(transformedStream, {
-        status: 200,
-        headers: {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-transform',
-        },
-      });
-    } catch (err: any) {
-      lastError = err;
-      if (signal?.aborted) throw err;
-      if (kIdx < candidateKeys.length - 1) continue;
-    }
-  }
-
-  throw lastError || new Error('Không thể kết nối trực tiếp tới Google Gemini');
-}
 
 /**
  * Biến đổi luồng SSE OpenAI / Anthropic sang luồng SSE chuẩn của Dayo:
@@ -778,136 +625,3 @@ function transformOpenAiStreamToDayoStream(
     },
   });
 }
-
-/**
- * Biến đổi luồng SSE Gemini REST sang luồng SSE chuẩn của Dayo
- */
-function transformGeminiStreamToDayoStream(
-  rawBody: ReadableStream<Uint8Array>,
-  model: string
-): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
-
-  return new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const reader = rawBody.getReader();
-      let buffer = '';
-      let chunkCount = 0;
-      let hasEnqueuedError = false;
-
-      const processGeminiLine = (trimmed: string): boolean => {
-        if (!trimmed || trimmed.startsWith(':')) return false;
-
-        if (trimmed === 'data: [DONE]' || trimmed === '[DONE]') {
-          return true;
-        }
-
-        if (trimmed.startsWith('data: ')) {
-          const rawData = trimmed.slice(6).trim();
-          if (rawData === '[DONE]') return true;
-
-          let json: any;
-          try {
-            json = JSON.parse(rawData);
-          } catch {
-            return false;
-          }
-
-          if (json.error) {
-            hasEnqueuedError = true;
-            const errMsg = typeof json.error === 'string' ? json.error : (json.error?.message || JSON.stringify(json.error));
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: errMsg })}\n\n`));
-            return true;
-          }
-
-          if (json.usageMetadata) {
-            const u = json.usageMetadata;
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({
-                usage: {
-                  prompt_tokens: u.promptTokenCount,
-                  completion_tokens: u.candidatesTokenCount,
-                  total_tokens: u.totalTokenCount,
-                  prompt_tokens_details: { cached_tokens: u.cachedContentTokenCount || 0 },
-                },
-              })}\n\n`)
-            );
-          }
-
-          const candidate = json.candidates?.[0];
-          const parts = candidate?.content?.parts;
-          let textChunk = '';
-          let thoughtChunk = '';
-
-          if (Array.isArray(parts)) {
-            for (const p of parts) {
-              if (p.thought && p.text) {
-                thoughtChunk += p.text;
-              } else if (p.text) {
-                textChunk += p.text;
-              }
-            }
-          }
-
-          if (textChunk || thoughtChunk) {
-            chunkCount++;
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ text: textChunk, heartbeat: Boolean(thoughtChunk) })}\n\n`)
-            );
-          }
-
-          if (candidate?.finishReason && candidate.finishReason !== 'STOP' && candidate.finishReason !== 'MAX_TOKENS') {
-            if (chunkCount === 0) {
-              hasEnqueuedError = true;
-              controller.enqueue(
-                encoder.encode(`data: ${JSON.stringify({ error: `AI từ chối phản hồi do bộ lọc an toàn (${candidate.finishReason}). Vui lòng điều chỉnh tin nhắn hoặc chuyển model.` })}\n\n`)
-              );
-            }
-          }
-        }
-        return false;
-      };
-
-      try {
-        let isDone = false;
-        while (!isDone) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const line of lines) {
-            if (processGeminiLine(line.trim())) {
-              isDone = true;
-              break;
-            }
-          }
-        }
-
-        // BẮT BUỘC: Xả toàn bộ buffer còn sót lại và decoder multibyte UTF-8
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-          const remainingLines = buffer.split('\n');
-          for (const line of remainingLines) {
-            processGeminiLine(line.trim());
-          }
-          buffer = '';
-        }
-
-        if (chunkCount === 0 && !hasEnqueuedError) {
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`)
-          );
-        }
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
-      } catch (streamErr: any) {
-        controller.error(streamErr);
-      }
-    },
-  });
-}
-

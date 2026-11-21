@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildMasterSystemInstruction } from '../systemPromptCore.js';
+import { buildMasterSystemInstruction, weaveTurnReminder } from '../systemPromptCore.js';
 import {
   applyPromptPreset,
   sectionIdOf,
@@ -65,3 +65,24 @@ store.set(PROMPT_PRESET_KEY, '{"disabledSections":[1,"CHI TIẾT CỤ THỂ"]}')
 assert.deepEqual(loadPromptPreset(fake).disabledSections, ['CHI TIẾT CỤ THỂ'], 'non-strings dropped');
 
 console.log('prompt preset tests passed');
+
+const turns = [
+  { role: 'user', content: 'Earlier turn' },
+  { role: 'model', content: 'Earlier reply' },
+  { role: 'user', content: 'Current turn' },
+];
+const reminded = weaveTurnReminder(turns);
+assert.deepEqual(reminded.slice(0, 2), turns.slice(0, 2));
+assert.ok(reminded[2].content.endsWith('Current turn'));
+assert.ok(reminded[2].content.length > turns[2].content.length);
+assert.deepEqual(weaveTurnReminder(turns, false), turns);
+
+const memoryPrompt = buildMasterSystemInstruction({
+  charList: [],
+  isFreeChat: false,
+  recentContext: 'compass',
+  sessionLore: ['unrelated old haystack', 'borrowed compass returns Friday', 'recent one', 'recent two', 'recent three', 'recent four'],
+});
+assert.ok(memoryPrompt.includes('borrowed compass returns Friday'));
+assert.ok(memoryPrompt.includes('recent four'));
+assert.ok(!memoryPrompt.includes('unrelated old haystack'));

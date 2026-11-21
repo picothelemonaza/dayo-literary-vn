@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -121,8 +121,8 @@ import { GatekeeperLogin } from './GatekeeperLogin';
 import { AccountSettings } from './AccountSettings';
 import { fetchCurrentSession, logoutSession, AccessSession } from './accessControl';
 import { fetchRoleplayStream, rewriteSentences } from './directChatService';
-import { accountStorage as localStorage, createAccountStorage, setAccountStorageScope } from './accountStorage';
-import { extractStoryMetadata, mergeMemoryItems, mergeWorld, removeMemoryItems } from './storyMemory';
+import { setAccountStorageScope } from './accountStorage';
+import { extractStoryMetadata, mergeMemoryItems, mergeWorld } from './storyMemory';
 import {
   extractStoryState,
   mergeStoryStates,
@@ -131,6 +131,13 @@ import {
 } from './storyLedger';
 import { PromptPresetPanel } from './PromptPresetPanel';
 import { PromptPreview } from './PromptPreview';
+import { loadPromptPreset, type PromptPreset } from './promptPreset';
+import {
+  workspaceStorage as localStorage,
+  persistWorkspaceMessages,
+  getAllHydratedSessionMessages,
+  onLocalDbError,
+} from './localDb';
 import { needsSummary, summarizeHistory, DEFAULT_SUMMARY_WINDOW, SUMMARY_MARKER } from './historySummary';
 import { needsDigest, generateDigest, DIGEST_MARKER } from './storyDigest';
 import { parseLorebook, selectLoreEntries } from './worldInfo';
@@ -141,9 +148,10 @@ import { stripRandomTags } from './randomizer';
 
 type MainTab = 'workspace' | 'characters' | 'ai_settings' | 'profile' | 'database';
 
-export const isNoDbMode = typeof window !== 'undefined' && (
-  new URLSearchParams(window.location.search).get('firebase') !== '1'
-);
+export const isNoDbMode = true;
+if (typeof window !== 'undefined') {
+  setAccountStorageScope('local-guest');
+}
 
 const maskApiKeyDisplay = (key: string): string => {
   if (!key) return '';
@@ -276,13 +284,23 @@ const resolveRoleplayMode = (
   return hasChars || hasBones || hasSeed || hasActionMarker ? 'roleplay' : 'chat';
 };
 
-const buildSessionMemory = (sess?: ChatSessionData | null): string[] => {
-  if (!sess) return [];
-  if (Array.isArray(sess.narrativeMemory) && sess.narrativeMemory.length > 0) {
-    return sess.narrativeMemory;
+function deriveStoryContext(messages: readonly ChatMessageData[]) {
+  let notes: string[] = [];
+  let world: ReturnType<typeof mergeWorld> = undefined;
+  for (const message of messages) {
+    if (message.role !== 'model') continue;
+    const metadata = extractStoryMetadata(getEffectiveMessageText(message));
+    notes = mergeMemoryItems(notes, metadata.notes);
+    world = mergeWorld(world, metadata.world);
   }
-  return Array.isArray(sess.discoveredTraits) ? sess.discoveredTraits : [];
-};
+  return { notes, world };
+}
+
+function visibleStoryText(text: string): string {
+  return stripChapterMarkers(text
+    .replace(/<(thought|note|profile_note|world_state|world|story_state)>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(?:thought|note|profile_note|world_state|world|story_state)>[\s\S]*$/gi, ''));
+}
 
 function renderRoleplayContent(
   text: string,
@@ -300,23 +318,8 @@ function renderRoleplayContent(
     };
 
     // Ẩn 100% thought, note, và các thẻ phân chia chương hồi khỏi giao diện của user
-    let sanitized = stripChapterMarkers(
-      raw
-        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-        .replace(/<thought>[\s\S]*$/gi, '')
-        .replace(/<note>[\s\S]*?<\/note>/gi, '')
-        .replace(/<note>[\s\S]*$/gi, '')
-        .replace(/<profile_note>[\s\S]*?<\/profile_note>/gi, '')
-        .replace(/<profile_note>[\s\S]*$/gi, '')
-        .replace(/<world_state>[\s\S]*?<\/world_state>/gi, '')
-        .replace(/<world_state>[\s\S]*$/gi, '')
-        .replace(/<world>[\s\S]*?<\/world>/gi, '')
-        .replace(/<world>[\s\S]*$/gi, '')
-        .replace(/<story_state>[\s\S]*?<\/story_state>/gi, '')
-        .replace(/<story_state>[\s\S]*$/gi, '')
-    );
+    const sanitized = visibleStoryText(raw);
 
-    // TRƯỜNG HỢP: AI đang streaming suy nghĩ hoặc toàn bộ nội dung nằm trong thought
     if (!sanitized.trim()) {
       if (raw.trim()) {
         // Nếu thẻ <thought> chưa đóng -> AI đang streaming suy nghĩ -> Hiển thị chỉ báo tư duy
@@ -328,11 +331,7 @@ function renderRoleplayContent(
             </div>
           );
         }
-        // Nếu model đã stream xong nhưng toàn bộ nội dung bị kẹt trong <thought>...</thought> -> Cứu bài viết
-        const thoughtMatch = raw.match(/<thought>([\s\S]*?)<\/thought>/i);
-        if (thoughtMatch && thoughtMatch[1]?.trim()) {
-          sanitized = stripChapterMarkers(thoughtMatch[1]).trim();
-        }
+        // Không bao giờ hiển thị nội dung <thought> ra giao diện, kể cả khi model chỉ trả về thought.
       }
     }
 
@@ -428,7 +427,7 @@ function renderRoleplayContent(
     );
   } catch (err) {
     console.warn('Render roleplay error:', err);
-    return <span className="inline whitespace-pre-wrap">{String(text || '')}</span>;
+    return <span className="inline whitespace-pre-wrap">{visibleStoryText(String(text || ''))}</span>;
   }
 }
 
@@ -730,17 +729,23 @@ const classifyAiError = (raw: unknown): ClassifiedAiError => {
     };
   }
 
-  // 6. Không có dữ liệu phản hồi / Luồng bị ngắt
+  // 6. Không có dữ liệu phản hồi / Luồng bị ngắt / Quá thời gian chờ
   if (
+    lower.includes('504') ||
+    lower.includes('deadline_exceeded') ||
     lower.includes('không trả về nội dung') ||
     lower.includes('không phản hồi dữ liệu') ||
-    lower.includes('luồng bị ngắt')
+    lower.includes('luồng bị ngắt') ||
+    lower.includes('this operation was aborted') ||
+    lower.includes('aborterror') ||
+    lower.includes('quá thời gian chờ') ||
+    lower.includes('timeout')
   ) {
     return {
       type: 'demand',
-      badge: 'Không có dữ liệu phản hồi',
-      message: 'AI không trả về nội dung nào (có thể do kết nối luồng bị ngắt quãng hoặc mô hình phản hồi rỗng).',
-      hint: 'Bạn hãy bấm Tạo lại câu trả lời hoặc thử đổi sang model khác trong Cấu hình AI.',
+      badge: 'Quá thời gian / Ngắt kết nối',
+      message: 'Phản hồi AI bị ngắt kết nối hoặc vượt quá thời gian chờ xử lý.',
+      hint: 'Bạn hãy bấm Tạo lại câu trả lời hoặc thử chuyển sang model phản hồi nhanh hơn trong Cấu hình AI.',
     };
   }
 
@@ -834,18 +839,46 @@ export default function App() {
 function WorkspaceApp({ initialAccessSession, onLocked }: {
   initialAccessSession: AccessSession; onLocked: () => void;
 }) {
-  const localStorage = useMemo(() => createAccountStorage(initialAccessSession.uid), [initialAccessSession.uid]);
+  const { getItem: getLocalItem, setItem: setLocalItem } = localStorage;
 
-  // Bound to this account's storage (never the shared unscoped storage).
+  const getEffectiveRoleplayPreset = (pureRandomMode: boolean): PromptPreset => {
+    const base = loadPromptPreset();
+    let hasExplicitVariation = false;
+    let hasExplicitRandomizer = false;
+    let hasExplicitBannedWords = false;
+    try {
+      const raw = getLocalItem('dayo_prompt_preset');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          hasExplicitVariation = parsed.variation !== undefined;
+          hasExplicitRandomizer = parsed.randomizer !== undefined;
+          hasExplicitBannedWords = parsed.bannedWords !== undefined;
+        }
+      }
+    } catch {}
+    const defaultVariation = pureRandomMode ? 100 : 65;
+    const effectiveVariation = hasExplicitVariation
+      ? (pureRandomMode ? Math.max(base.variation ?? 0, 85) : base.variation)
+      : defaultVariation;
+    return {
+      ...base,
+      variation: effectiveVariation,
+      randomizer: hasExplicitRandomizer ? base.randomizer : true,
+      bannedWords: hasExplicitBannedWords ? base.bannedWords : true,
+    };
+  };
+
+  // Bound to this account's storage (with fallback to window.localStorage).
   const getPersistedApiKey = (): string => {
     if (typeof window === 'undefined') return '';
-    return localStorage.getItem('dayo_user_gemini_api_key') || '';
+    return getLocalItem('dayo_user_gemini_api_key') || '';
   };
 
   const getPersistedKeysPool = (): ApiKeyItem[] => {
     if (typeof window === 'undefined') return [];
     try {
-      const raw = localStorage.getItem('dayo_api_keys_pool');
+      const raw = getLocalItem('dayo_api_keys_pool');
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed;
@@ -858,20 +891,20 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
   const savePersistedKeysPool = (pool: ApiKeyItem[]) => {
     if (typeof window === 'undefined') return;
-    localStorage.setItem('dayo_api_keys_pool', JSON.stringify(pool));
+    setLocalItem('dayo_api_keys_pool', JSON.stringify(pool));
   };
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
-    return localStorage.getItem('rp_theme') === 'dark';
+    return getLocalItem('rp_theme') === 'dark';
   });
 
   useEffect(() => {
     if (darkMode) {
       document.documentElement.classList.add('dark');
-      localStorage.setItem('rp_theme', 'dark');
+      setLocalItem('rp_theme', 'dark');
     } else {
       document.documentElement.classList.remove('dark');
-      localStorage.setItem('rp_theme', 'light');
+      setLocalItem('rp_theme', 'light');
     }
   }, [darkMode]);
 
@@ -891,11 +924,15 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
   const effectiveUid = accessSession.uid;
 
-
   // Completely blank initial UserProfile with localStorage persistence & Personas
   const [userProfile, setUserProfile] = useState<UserProfileData>(() => {
     try {
-      const saved = localStorage.getItem('dayo_user_profile');
+      const saved = getLocalItem('dayo_user_profile');
+      const savedAiConfigRaw = getLocalItem('dayo_ai_config');
+      const savedStandaloneConfig = savedAiConfigRaw ? JSON.parse(savedAiConfigRaw) : null;
+      const savedProvider = (getLocalItem('dayo_ai_provider') as ApiProviderType) || savedStandaloneConfig?.provider;
+      const savedModel = getLocalItem('dayo_ai_model') || (savedProvider ? getLocalItem(`dayo_ai_model_${savedProvider}`) : null) || savedStandaloneConfig?.model;
+
       if (saved) {
         const parsed = JSON.parse(saved);
         const personas: PersonaData[] = Array.isArray(parsed.personas) && parsed.personas.length > 0
@@ -906,16 +943,27 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
               bio: parsed.personaBio || '',
               avatar: parsed.avatarTheme || 'sakura',
             }];
+        const mergedRawConfig = {
+          ...DEFAULT_AI_CONFIG,
+          ...(parsed.aiConfig || {}),
+          ...(savedStandaloneConfig || {}),
+        };
+        // Nâng cấp thông số sáng tạo mặc định nếu đang ở mức mặc định cũ (0.85 / 0.92 / 40)
+        if (mergedRawConfig.temperature === 0.85 && mergedRawConfig.topP === 0.92 && mergedRawConfig.topK === 40) {
+          mergedRawConfig.temperature = DEFAULT_AI_CONFIG.temperature;
+          mergedRawConfig.topP = DEFAULT_AI_CONFIG.topP;
+          mergedRawConfig.topK = DEFAULT_AI_CONFIG.topK;
+        }
         const loadedAiConfig: AiConfig = {
-          ...(parsed.aiConfig || DEFAULT_AI_CONFIG),
-          model: (parsed.aiConfig?.model || DEFAULT_AI_CONFIG.model || 'claude-sonnet-5-5').replace(/^req\//, ''),
-          provider: parsed.aiConfig?.provider || (localStorage.getItem('dayo_ai_provider') as ApiProviderType) || 'gemini',
-          apiKey: getPersistedApiKey() || parsed.aiConfig?.apiKey || '',
-          apiKeysPool: (Array.isArray(parsed.aiConfig?.apiKeysPool) && parsed.aiConfig.apiKeysPool.length > 0)
-            ? parsed.aiConfig.apiKeysPool
+          ...mergedRawConfig,
+          model: String(savedModel || mergedRawConfig.model || DEFAULT_AI_CONFIG.model || 'gemini-3.8-flash').replace(/^req\//, ''),
+          provider: (savedProvider || mergedRawConfig.provider || 'gemini') as ApiProviderType,
+          apiKey: getPersistedApiKey() || mergedRawConfig.apiKey || '',
+          apiKeysPool: (Array.isArray(mergedRawConfig.apiKeysPool) && mergedRawConfig.apiKeysPool.length > 0)
+            ? mergedRawConfig.apiKeysPool
             : getPersistedKeysPool(),
-          autoRotateKeys: parsed.aiConfig?.autoRotateKeys !== undefined ? parsed.aiConfig.autoRotateKeys : (localStorage.getItem('dayo_auto_rotate_keys') !== 'false'),
-          customBaseUrl: parsed.aiConfig?.customBaseUrl || localStorage.getItem('dayo_custom_base_url') || '',
+          autoRotateKeys: mergedRawConfig.autoRotateKeys !== undefined ? mergedRawConfig.autoRotateKeys : (getLocalItem('dayo_auto_rotate_keys') !== 'false'),
+          customBaseUrl: mergedRawConfig.customBaseUrl || getLocalItem('dayo_custom_base_url') || '',
         };
         return {
           ...parsed,
@@ -934,6 +982,10 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
         selectedPersonaId: 'p_default',
         aiConfig: {
           ...DEFAULT_AI_CONFIG,
+          ...(savedStandaloneConfig || {}),
+          model: String(savedModel || savedStandaloneConfig?.model || DEFAULT_AI_CONFIG.model || 'gemini-3.8-flash').replace(/^req\//, ''),
+          provider: (savedProvider || savedStandaloneConfig?.provider || DEFAULT_AI_CONFIG.provider || 'gemini') as ApiProviderType,
+          apiKey: getPersistedApiKey(),
           apiKeysPool: getPersistedKeysPool(),
         },
       };
@@ -1049,27 +1101,14 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   const [pendingCharIds, setPendingCharIds] = useState<string[]>([]);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingSessionTitle, setEditingSessionTitle] = useState('');
-  const [messages, setMessages] = useState<ChatMessageData[]>(() => {
-    try {
-      const savedActiveId = localStorage.getItem('dayo_active_session_id');
-      const savedMap = localStorage.getItem('dayo_guest_messages');
-      if (savedActiveId && savedMap) {
-        const parsedMap = JSON.parse(savedMap);
-        if (parsedMap[savedActiveId] && Array.isArray(parsedMap[savedActiveId])) {
-          return parsedMap[savedActiveId];
-        }
-      }
-    } catch {}
-    return [];
-  });
+  const [messages, setMessages] = useState<ChatMessageData[]>([]);
 
   // Permanent Local Messages fallback
   const [guestMessagesMap, setGuestMessagesMap] = useState<
     Record<string, ChatMessageData[]>
   >(() => {
     try {
-      const saved = localStorage.getItem('dayo_guest_messages');
-      return saved ? JSON.parse(saved) : {};
+      return getAllHydratedSessionMessages<ChatMessageData>();
     } catch {
       return {};
     }
@@ -1085,7 +1124,11 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   const workspaceActiveRef = useRef(true);
   useEffect(() => {
     workspaceActiveRef.current = true;
+    const unsubDbError = onLocalDbError((err) => {
+      showToast(err.message || 'Lỗi lưu dữ liệu cục bộ (IndexedDB).', 'error');
+    });
     return () => {
+      unsubDbError();
       workspaceActiveRef.current = false;
       abortControllerRef.current?.abort();
       clearActiveAiTimers();
@@ -1110,11 +1153,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   const handleStopGenerating = () => {
     isUserInitiatedAbortRef.current = true;
     clearActiveAiTimers();
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
-    }
-    setGeneratingSessionId(null);
+    abortControllerRef.current?.abort();
   };
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editingMsgContent, setEditingMsgContent] = useState('');
@@ -1264,7 +1303,9 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   const [aiConceptInput, setAiConceptInput] = useState('');
   const [isGeneratingConcept, setIsGeneratingConcept] = useState(false);
   const [isAiConfigDrawerOpen, setIsAiConfigDrawerOpen] = useState(false);
-  const [directorEnabled, setDirectorEnabled] = useState(false);
+  const [directorEnabled, setDirectorEnabled] = useState<boolean>(() => {
+    return getLocalItem('dayo_director_enabled') === 'true';
+  });
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [isScenarioStartModalOpen, setIsScenarioStartModalOpen] = useState(false);
   const [scenarioStartInput, setScenarioStartInput] = useState('');
@@ -1329,9 +1370,12 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   }>({ connected: true, latencyMs: 0, checking: false });
   const [copiedProjectId, setCopiedProjectId] = useState(false);
 
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
   const isUserScrolledUpRef = useRef<boolean>(false);
+  const [showScrollBottomBtn, setShowScrollBottomBtn] = useState<boolean>(false);
+  const wasGeneratingRef = useRef<boolean>(false);
 
   useEffect(() => {
     handleProbeDatabase();
@@ -1341,7 +1385,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   // Permanent Local Auto-Save
   useEffect(() => {
     try {
-      localStorage.setItem('dayo_characters', JSON.stringify(customCharacters));
+      setLocalItem('dayo_characters', JSON.stringify(customCharacters));
     } catch (e) {
       console.warn('Error saving characters to localStorage', e);
     }
@@ -1349,7 +1393,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
   useEffect(() => {
     try {
-      localStorage.setItem('dayo_barebones', JSON.stringify(bareBones));
+      setLocalItem('dayo_barebones', JSON.stringify(bareBones));
     } catch (e) {
       console.warn('Error saving barebones to localStorage', e);
     }
@@ -1357,7 +1401,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
   useEffect(() => {
     try {
-      localStorage.setItem('dayo_sessions', JSON.stringify(sessions));
+      setLocalItem('dayo_sessions', JSON.stringify(sessions));
     } catch (e) {
       console.warn('Error saving sessions to localStorage', e);
     }
@@ -1366,7 +1410,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   useEffect(() => {
     try {
       if (activeSessionId) {
-        localStorage.setItem('dayo_active_session_id', activeSessionId);
+        setLocalItem('dayo_active_session_id', activeSessionId);
       } else {
         localStorage.removeItem('dayo_active_session_id');
       }
@@ -1377,117 +1421,28 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
   useEffect(() => {
     try {
-      localStorage.setItem('dayo_guest_messages', JSON.stringify(guestMessagesMap));
+      void persistWorkspaceMessages(guestMessagesMap, generatingSessionId);
     } catch (e) {
       console.warn('Error saving guest messages to localStorage', e);
     }
-  }, [guestMessagesMap]);
+  }, [guestMessagesMap, generatingSessionId]);
 
   useEffect(() => {
     try {
-      localStorage.setItem('dayo_user_profile', JSON.stringify(userProfile));
+      if (userProfile?.aiConfig) {
+        const cleanModel = String(userProfile.aiConfig.model || DEFAULT_AI_CONFIG.model || 'gemini-3.8-flash').replace(/^req\//, '');
+        const cleanProvider = userProfile.aiConfig.provider || 'gemini';
+        setLocalItem('dayo_ai_model', cleanModel);
+        setLocalItem(`dayo_ai_model_${cleanProvider}`, cleanModel);
+        setLocalItem('dayo_ai_provider', cleanProvider);
+        const { apiKeysPool: _pool, ...compactAiConfig } = userProfile.aiConfig;
+        setLocalItem('dayo_ai_config', JSON.stringify({ ...compactAiConfig, model: cleanModel, provider: cleanProvider }));
+      }
+      setLocalItem('dayo_user_profile', JSON.stringify(userProfile));
     } catch (e) {
       console.warn('Error saving profile to localStorage', e);
     }
   }, [userProfile]);
-
-  // Auth listener
-  useEffect(() => {
-    let cancelled = false;
-    if (isNoDbMode || !accessSession) {
-      setAuthReady(false);
-      return;
-    }
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (cancelled) return;
-      if (!user || user.uid !== accessSession.uid) {
-        setAuthReady(false);
-        setCurrentUser(null);
-        return;
-      }
-      setCurrentUser(user);
-      setAuthReady(true);
-      if (isNoDbMode) return;
-      if (user) {
-        const userDocPath = `users/${user.uid}`;
-        const t0 = performance.now();
-        try {
-          const snap = await getDoc(doc(db, 'users', user.uid));
-          if (cancelled || auth.currentUser?.uid !== accessSession.uid) return;
-          recordDbOperation({
-            operation: OperationType.GET,
-            path: userDocPath,
-            status: 'success',
-            latencyMs: Math.round(performance.now() - t0),
-            detail: snap.exists() ? 'Loaded UserProfile' : 'Empty profile',
-          });
-
-          if (snap.exists()) {
-            const data = snap.data() as UserProfileData;
-            const loadedPersonas: PersonaData[] = Array.isArray(data.personas) && data.personas.length > 0
-              ? data.personas
-              : [{
-                  id: 'p_default',
-                  name: data.personaName || 'Tôi',
-                  bio: data.personaBio || '',
-                  avatar: data.avatarTheme || 'sakura',
-                }];
-            setUserProfile({
-              uid: user.uid,
-              displayName: data.displayName || '',
-              personaName: data.personaName || loadedPersonas[0].name,
-              personaBio: data.personaBio || loadedPersonas[0].bio,
-              avatarTheme: data.avatarTheme || loadedPersonas[0].avatar,
-              personas: loadedPersonas,
-              selectedPersonaId: data.selectedPersonaId || loadedPersonas[0].id,
-              aiConfig: {
-                ...(data.aiConfig || DEFAULT_AI_CONFIG),
-                apiKey: getPersistedApiKey(),
-                apiKeysPool: getPersistedKeysPool(),
-                provider: data.aiConfig?.provider || (localStorage.getItem('dayo_ai_provider') as ApiProviderType) || 'gemini',
-                autoRotateKeys: data.aiConfig?.autoRotateKeys !== undefined ? data.aiConfig.autoRotateKeys : (localStorage.getItem('dayo_auto_rotate_keys') !== 'false'),
-                customBaseUrl: data.aiConfig?.customBaseUrl || localStorage.getItem('dayo_custom_base_url') || '',
-              },
-            });
-          } else {
-            const initialPersonas: PersonaData[] = [{ id: 'p_default', name: 'Tôi', bio: '', avatar: 'sakura' }];
-            const initialProfile: UserProfileData = {
-              uid: user.uid,
-              displayName: '',
-              personaName: 'Tôi',
-              personaBio: '',
-              avatarTheme: 'sakura',
-              personas: initialPersonas,
-              selectedPersonaId: 'p_default',
-              aiConfig: DEFAULT_AI_CONFIG,
-            };
-            setUserProfile(initialProfile);
-            {
-              const tCreate = performance.now();
-              const { apiKey: _apiKey, apiKeysPool: _apiKeysPool, ...safeAiConfig } = initialProfile.aiConfig;
-              await setDoc(doc(db, 'users', user.uid), {
-                ...initialProfile,
-                aiConfig: safeAiConfig,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-              if (cancelled || auth.currentUser?.uid !== accessSession.uid) return;
-              recordDbOperation({
-                operation: OperationType.CREATE,
-                path: userDocPath,
-                status: 'success',
-                latencyMs: Math.round(performance.now() - tCreate),
-                detail: 'Created blank UserProfile',
-              });
-            }
-          }
-        } catch (err) {
-          handleFirestoreError(err, OperationType.GET, userDocPath);
-        }
-      }
-    });
-    return () => { cancelled = true; unsub(); };
-  }, [accessSession, effectiveUid]);
 
   // Listen to custom characters in Firestore (synchronized via effectiveUid)
   useEffect(() => {
@@ -1685,7 +1640,6 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
               [activeSessionId]: nextList,
             };
             try {
-              localStorage.setItem('dayo_guest_messages', JSON.stringify(next));
             } catch {}
             return next;
           });
@@ -1697,7 +1651,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, path);
-        const localMsgs = guestMessagesMap[activeSessionId] || [];
+        const localMsgs = (activeSessionId ? guestMessagesMap[activeSessionId as string] : undefined) || [];
         setMessages((curr) => (curr.length > 0 ? curr : localMsgs));
       }
     );
@@ -1770,24 +1724,47 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
   const visibleMessages = activeMessages;
 
+  const scrollToChatBottom = (behavior: ScrollBehavior = 'smooth') => {
+    isUserScrolledUpRef.current = false;
+    setShowScrollBottomBtn(false);
+    const performScroll = () => {
+      const container = messagesContainerRef.current;
+      if (container) {
+        container.scrollTo({ top: container.scrollHeight, behavior });
+      }
+      chatEndRef.current?.scrollIntoView({ behavior, block: 'end' });
+    };
+    performScroll();
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        performScroll();
+        setTimeout(performScroll, 80);
+      });
+    }
+  };
+
   const handleMessagesScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
     const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    isUserScrolledUpRef.current = distanceToBottom > 120;
+    const scrolledUp = distanceToBottom > 160;
+    isUserScrolledUpRef.current = scrolledUp;
+    setShowScrollBottomBtn(scrolledUp);
   };
 
   useEffect(() => {
+    const justFinishedGenerating = wasGeneratingRef.current && !isGenerating;
+    wasGeneratingRef.current = isGenerating;
+    if (justFinishedGenerating) {
+      scrollToChatBottom('smooth');
+      return;
+    }
     if (!isUserScrolledUpRef.current) {
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
   }, [visibleMessages.length, isGenerating]);
 
   useEffect(() => {
-    isUserScrolledUpRef.current = false;
-    const timer = setTimeout(() => {
-      chatEndRef.current?.scrollIntoView({ behavior: 'auto' });
-    }, 40);
-    return () => clearTimeout(timer);
+    scrollToChatBottom('auto');
   }, [activeSessionId]);
 
 
@@ -1918,7 +1895,6 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
         [newSessionId]: [],
       };
       try {
-        localStorage.setItem('dayo_guest_messages', JSON.stringify(next));
       } catch {}
       return next;
     });
@@ -2090,6 +2066,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
     e: React.MouseEvent
   ) => {
     e.stopPropagation();
+    if (generatingSessionId === sessionId) return;
     setSessions((prev) => prev.filter((s) => s.id !== sessionId));
     setGuestMessagesMap((prev) => {
       const copy = { ...prev };
@@ -2256,7 +2233,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
     if (e) e.preventDefault();
     const rawText = typeof overridePromptText === 'string' ? overridePromptText : inputPrompt;
     const trimmed = rawText.trim();
-    if (!trimmed || isGenerating) return;
+    if (!trimmed || isGenerating || abortControllerRef.current) return;
 
     if (!overridePromptText) {
       setInputPrompt('');
@@ -2277,6 +2254,8 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
     let lastFinishReason: string | null = null;
     let upfrontCost = 0;
     const controller = new AbortController();
+    isUserInitiatedAbortRef.current = false;
+    abortControllerRef.current = controller;
 
     try {
       if (!targetSessionId) {
@@ -2342,7 +2321,6 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
           [targetSessionId!]: updatedList,
         };
         try {
-          localStorage.setItem('dayo_guest_messages', JSON.stringify(next));
         } catch {}
         return next;
       });
@@ -2375,6 +2353,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
           });
       }
 
+      const selectedStory = deriveStoryContext(updatedList);
       const historyForApi = updatedList.map((m) => ({
         role: m.role,
         content: getEffectiveMessageText(m),
@@ -2400,19 +2379,24 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       // Luôn đọc cấu hình AI tươi mới nhất từ state & localStorage để không bao giờ bị dính config cũ
       let effectiveAiConfig: AiConfig = { ...userProfile.aiConfig };
       try {
-        const savedProfile = localStorage.getItem('dayo_user_profile');
+        const savedProfile = getLocalItem('dayo_user_profile');
         if (savedProfile) {
           const parsed = JSON.parse(savedProfile);
           if (parsed.aiConfig) {
             effectiveAiConfig = { ...effectiveAiConfig, ...parsed.aiConfig };
           }
         }
+        const savedStandaloneConfig = getLocalItem('dayo_ai_config');
+        if (savedStandaloneConfig) {
+          effectiveAiConfig = { ...effectiveAiConfig, ...JSON.parse(savedStandaloneConfig) };
+        }
       } catch {}
-      if (effectiveAiConfig.model) {
-        effectiveAiConfig.model = effectiveAiConfig.model.replace(/^req\//, '');
+      const persistedModel = getLocalItem('dayo_ai_model') || effectiveAiConfig.model || userProfile.aiConfig.model || DEFAULT_AI_CONFIG.model;
+      if (persistedModel) {
+        effectiveAiConfig.model = persistedModel.replace(/^req\//, '');
       }
 
-      let currentProvider = (localStorage.getItem('dayo_ai_provider') as ApiProviderType) || effectiveAiConfig.provider || 'gemini';
+      let currentProvider = (getLocalItem('dayo_ai_provider') as ApiProviderType) || effectiveAiConfig.provider || 'gemini';
 
       let poolKeys = (effectiveAiConfig.apiKeysPool || []).filter(
         (k) => k.isActive !== false && (!k.provider || k.provider === currentProvider)
@@ -2424,7 +2408,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       if (activeApiKey.startsWith('sk-stali-')) {
         if (currentProvider !== 'stali') {
           currentProvider = 'stali';
-          localStorage.setItem('dayo_ai_provider', 'stali');
+          setLocalItem('dayo_ai_provider', 'stali');
         }
         poolKeys = allPoolKeys.filter(k => k.isActive !== false && (!k.provider || k.provider === 'stali' || String(k.key || '').startsWith('sk-stali-')));
       }
@@ -2435,7 +2419,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       // [ĐÃ GỠ THEO YÊU CẦU] Lazy ledger repair: không tự gọi model để trích <story_state> nữa.
       // Thiếu sổ thì lượt đó được giữ nguyên văn, không sửa lại lịch sử.
 
-      if (!activeApiKey && poolKeys.length === 0) {
+      if (!activeApiKey && poolKeys.length === 0 && currentProvider !== 'gemini') {
         setChatError({
           type: 'auth',
           badge: '401 Chưa Cấu Hình API Key',
@@ -2481,9 +2465,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
-      isUserInitiatedAbortRef.current = false;
       startGeneratingTsRef.current = Date.now();
-      abortControllerRef.current = controller;
 
       aiMsgId = `msg_${Date.now()}_m`;
       const aiMsgPath = `sessions/${targetSessionId}/messages/${aiMsgId}`;
@@ -2519,9 +2501,9 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       timeoutTimerRef.current = setTimeout(() => {
         if (abortControllerRef.current === controller) {
           isTimedOut = true;
-          controller.abort();
+          controller.abort(new Error('AI phản hồi quá thời gian chờ.'));
         }
-      }, 180000);
+      }, 300000);
 
       // Dual Watchdog có chốt an toàn kiểm tra active controller
       hasReceivedFirstChunk = false;
@@ -2538,7 +2520,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
         watchdogTimerRef.current = setTimeout(() => {
           if (abortControllerRef.current === controller) {
             watchdogTimedOut = true;
-            controller.abort();
+            controller.abort(new Error('AI tạm ngưng gửi dữ liệu quá thời gian chờ.'));
           }
         }, actualTimeout);
       };
@@ -2588,8 +2570,8 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
           character: promptChars[0] || null,
           characters: promptChars,
           loreInjections: loreTurn.injections,
-          sessionLore: buildSessionMemory(currentSess),
-          currentWorld: currentSess?.currentWorld,
+          sessionLore: selectedStory.notes,
+          currentWorld: selectedStory.world,
           roleplayMode,
           bareBones: currentSess?.bareBones || [],
           scenarioStartSeed: scenarioSeed || undefined,
@@ -2599,6 +2581,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
           },
           messages: continuationHistory,
           storyState: roleplayMode === 'roleplay' ? storyStateForRequest : undefined,
+          promptPreset: roleplayMode === 'roleplay' ? getEffectiveRoleplayPreset(isPureRandom) : loadPromptPreset(),
           aiConfig: {
             ...effectiveAiConfig,
             provider: currentProvider,
@@ -2680,7 +2663,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
               // Reasoning from the provider is carried purely as a liveness heartbeat;
               // it must never be persisted or rendered as story/history content.
               if (heartbeatActive) {
-                resetWatchdog(60000);
+                resetWatchdog(hasReceivedFirstChunk ? 60000 : 90000);
               }
 
               if (deltaText) {
@@ -2791,9 +2774,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       // hiện viết thay người chơi, bị safety filter hoặc thiếu <story_state>. Lượt đầu tiên được
       // giữ nguyên và chỉ ghi cảnh báo ra console.
 
-      // Ngay khi stream hoàn tất -> Tắt ngay trạng thái generating để nút "Đang phản hồi" biến mất lập tức!
-      setGeneratingSessionId(null);
-      abortControllerRef.current = null;
+      // Giữ trạng thái generating đến khối finally để đảm bảo cleanup hoàn tất.
 
       // [ĐÃ TẮT THEO YÊU CẦU] Quét sửa câu trả lời (repairStyleTics)
 
@@ -2826,8 +2807,9 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
       const storyLedger = splitStoryStateBlocks(accumulatedText);
       const parsedStory = extractCleanStoryText(storyLedger.prose, defaultSpeaker);
-      if (!workspaceActiveRef.current || auth.currentUser?.uid !== effectiveUid) return;
+      if (!workspaceActiveRef.current || (!isNoDbMode && auth.currentUser?.uid !== effectiveUid)) return;
       const aiReply = parsedStory.reply;
+      if (!visibleStoryText(aiReply).trim()) throw new Error('AI returned no visible story text.');
       const aiEmotion = parsedStory.emotion || 'Tự nhiên';
       setCurrentEmotion(aiEmotion);
 
@@ -2890,10 +2872,10 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
           [targetSessionId!]: nextList,
         };
         try {
-          localStorage.setItem('dayo_guest_messages', JSON.stringify(nextMap));
         } catch {}
         return nextMap;
       });
+      scrollToChatBottom('smooth');
 
       const extractedNotesInMsg = Array.from(accumulatedText.matchAll(/<note>([\s\S]*?)<\/note>/gi)).map((m) => m[1].trim());
       const newTraits: string[] = extractedNotesInMsg.length > 0 ? extractedNotesInMsg : [];
@@ -2901,8 +2883,8 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       const mergedTraits = Array.from(new Set([...existingTraits, ...newTraits])).slice(-10);
 
       const storyMeta = extractStoryMetadata(accumulatedText);
-      const mergedMemory = mergeMemoryItems(buildSessionMemory(currentSess), storyMeta.notes);
-      const mergedWorld = mergeWorld(currentSess?.currentWorld, storyMeta.world);
+      const mergedMemory = mergeMemoryItems(selectedStory.notes, storyMeta.notes);
+      const mergedWorld = mergeWorld(selectedStory.world, storyMeta.world);
 
       const cleanPreview = aiReply
         .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
@@ -2925,6 +2907,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
                 discoveredTraits: mergedTraits,
                 narrativeMemory: mergedMemory,
                 currentWorld: mergedWorld,
+                loreState: loreTurn.nextState,
                 storyMode: roleplayMode,
               }
             : s
@@ -2978,8 +2961,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
             void (async () => {
               try {
                 const fullHistory = [
-                  ...updatedList.map((m) => ({ role: m.role, content: (m as any).rawText || getEffectiveMessageText(m) })),
-                  { role: 'user', content: trimmed },
+                  ...updatedList.map((m) => ({ role: m.role, content: getEffectiveMessageText(m) })),
                   { role: 'model', content: accumulatedText || persistedAiContent },
                 ];
                 let memory: string[] = Array.isArray(mergedMemory) ? [...mergedMemory] : [];
@@ -3107,6 +3089,8 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
         });
         setLastTurnCostVnd(0);
 
+      }
+      if (aiMsgId && targetSessionId) {
         setMessages((prev) => prev.filter((m) => m.id !== aiMsgId));
         setGuestMessagesMap((prev) => {
           const list = prev[targetSessionId!] || [];
@@ -3176,8 +3160,23 @@ Sự kiện cốt lõi: "${cleanScenario}"
   };
 
   // --- QUẢN LÝ TIN NHẮN: XÓA (DOUBLE CLICK), SỬA, REGENERATE, COPY ---
+  const refreshEditedStory = (sessionId: string, nextMessages: ChatMessageData[], storyMode?: ChatSessionData['storyMode']) => {
+    const { notes, world } = deriveStoryContext(nextMessages);
+    const lastMessage = nextMessages.at(-1);
+    setSessions((previous) => previous.map((session) => session.id === sessionId ? {
+      ...session,
+      narrativeMemory: notes,
+      discoveredTraits: notes.slice(-10),
+      currentWorld: world,
+      loreState: undefined,
+      storyMode: storyMode ?? session.storyMode,
+      messageCount: nextMessages.length,
+      lastMessagePreview: lastMessage ? visibleStoryText(getEffectiveMessageText(lastMessage)).slice(0, 150) : '',
+    } : session));
+  };
+
   const executeDeleteMessage = async (msgId: string) => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || generatingSessionId === activeSessionId) return;
     setDeleteConfirmMsgId(null);
     if (deleteTimeoutRef.current) {
       clearTimeout(deleteTimeoutRef.current);
@@ -3193,6 +3192,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
       };
     });
     setMessages((prev) => prev.filter((m) => m.id !== msgId));
+    refreshEditedStory(activeSessionId, activeMessages.filter((m) => m.id !== msgId));
 
     // 2. Xóa khỏi Firestore
     if (isNoDbMode) return;
@@ -3211,7 +3211,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
   };
 
   const executeDeleteFromHereDown = async (msgId: string) => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || generatingSessionId === activeSessionId) return;
     setDeleteFromHereConfirmId(null);
 
     const currentList = guestMessagesMap[activeSessionId] || activeMessages;
@@ -3230,13 +3230,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
 
     const lastMsg = messagesToKeep[messagesToKeep.length - 1];
     const preview = lastMsg ? getEffectiveMessageText(lastMsg).slice(0, 150) : '';
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === activeSessionId
-          ? { ...s, lastMessagePreview: preview, messageCount: messagesToKeep.length }
-          : s
-      )
-    );
+    refreshEditedStory(activeSessionId, messagesToKeep);
 
     // 2. Xóa hàng loạt khỏi Firestore (nếu không phải chế độ No-DB)
     if (!isNoDbMode) {
@@ -3275,11 +3269,11 @@ Sự kiện cốt lõi: "${cleanScenario}"
 
   const handleStartEditMessage = (msg: ChatMessageData) => {
     setEditingMsgId(msg.id);
-    setEditingMsgContent(stripStoryStateFromText(getEffectiveMessageText(msg)));
+    setEditingMsgContent(visibleStoryText(getEffectiveMessageText(msg)));
   };
 
   const handleSaveEditMessage = async (msgId: string) => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || generatingSessionId === activeSessionId) return;
     const trimmed = editingMsgContent.trim();
     if (!trimmed) {
       showToast('Nội dung tin nhắn không được để trống.', 'warning');
@@ -3295,7 +3289,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
       : [{ text: targetMsg.content, emotion: targetMsg.emotion }];
     const activeIdx = Math.max(0, Math.min(currentVariants.length - 1, targetMsg.activeVariantIndex || 0));
     const updatedVariants = currentVariants.map((v, i) =>
-      i === activeIdx ? { ...v, text: trimmed } : v
+      i === activeIdx ? { text: trimmed, emotion: v.emotion } : v
     );
 
     // 1. Cập nhật state local
@@ -3304,13 +3298,16 @@ Sự kiện cốt lõi: "${cleanScenario}"
       return {
         ...prev,
         [activeSessionId]: list.map((m) =>
-          m.id === msgId ? { ...m, content: trimmed, variants: updatedVariants } : m
+          m.id === msgId ? { ...m, content: trimmed, rawText: trimmed, variants: updatedVariants } : m
         ),
       };
     });
     setMessages((prev) =>
-      prev.map((m) => (m.id === msgId ? { ...m, content: trimmed, variants: updatedVariants } : m))
+      prev.map((m) => (m.id === msgId ? { ...m, content: trimmed, rawText: trimmed, variants: updatedVariants } : m))
     );
+    refreshEditedStory(activeSessionId, currentList.map((message) => message.id === msgId
+      ? { ...message, content: trimmed, rawText: trimmed, variants: updatedVariants }
+      : message));
     setEditingMsgId(null);
 
     // 2. Cập nhật Firestore (dùng setDoc merge để an toàn nếu doc chưa tồn tại)
@@ -3331,7 +3328,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
   };
 
   const handleRegenerateMessage = async (targetMsgId: string, scenarioSeed?: string) => {
-    if (!activeSessionId || isGenerating) return;
+    if (!activeSessionId || isGenerating || abortControllerRef.current) return;
 
     // Ưu tiên activeMessages đang hiển thị trên màn hình
     const currentList = (activeMessages && activeMessages.length > 0)
@@ -3384,33 +3381,36 @@ Sự kiện cốt lõi: "${cleanScenario}"
     // Luôn đọc cấu hình AI tươi mới nhất từ state & localStorage khi bấm Regenerate
     let effectiveAiConfig: AiConfig = { ...userProfile.aiConfig };
     try {
-      const savedProfile = localStorage.getItem('dayo_user_profile');
+      const savedProfile = getLocalItem('dayo_user_profile');
       if (savedProfile) {
         const parsed = JSON.parse(savedProfile);
         if (parsed.aiConfig) {
           effectiveAiConfig = { ...effectiveAiConfig, ...parsed.aiConfig };
         }
       }
+      const savedStandaloneConfig = getLocalItem('dayo_ai_config');
+      if (savedStandaloneConfig) {
+        effectiveAiConfig = { ...effectiveAiConfig, ...JSON.parse(savedStandaloneConfig) };
+      }
     } catch {}
+    const persistedModel = getLocalItem('dayo_ai_model') || effectiveAiConfig.model || userProfile.aiConfig.model || DEFAULT_AI_CONFIG.model;
+    if (persistedModel) {
+      effectiveAiConfig.model = persistedModel.replace(/^req\//, '');
+    }
 
-    let currentProvider = (localStorage.getItem('dayo_ai_provider') as ApiProviderType) || effectiveAiConfig.provider || 'gemini';
+    let currentProvider = (getLocalItem('dayo_ai_provider') as ApiProviderType) || effectiveAiConfig.provider || 'gemini';
 
     let poolKeys = (effectiveAiConfig.apiKeysPool || []).filter(
       (k) => k.isActive !== false && (!k.provider || k.provider === currentProvider)
     );
     let activeApiKey = (effectiveAiConfig.apiKey || '').trim() || (poolKeys[0]?.key || '').trim() || (currentProvider === 'gemini' ? getPersistedApiKey() : '');
 
-    // Tự động nhận diện Stali nếu key bắt đầu bằng sk-stali-
+    // Tự động nhận diện Stali CHỈ KHI key đang dùng bắt đầu bằng sk-stali-
     const allPoolKeys = effectiveAiConfig.apiKeysPool || [];
-    const hasStaliInPool = allPoolKeys.some(k => k.isActive !== false && String(k.key || '').trim().startsWith('sk-stali-'));
-    if (activeApiKey.startsWith('sk-stali-') || hasStaliInPool) {
+    if (activeApiKey.startsWith('sk-stali-')) {
       if (currentProvider !== 'stali') {
         currentProvider = 'stali';
-        localStorage.setItem('dayo_ai_provider', 'stali');
-      }
-      if (!activeApiKey.startsWith('sk-stali-') && hasStaliInPool) {
-        const staliKeyObj = allPoolKeys.find(k => k.isActive !== false && String(k.key || '').trim().startsWith('sk-stali-'));
-        if (staliKeyObj) activeApiKey = staliKeyObj.key.trim();
+        setLocalItem('dayo_ai_provider', 'stali');
       }
       poolKeys = allPoolKeys.filter(k => k.isActive !== false && (!k.provider || k.provider === 'stali' || String(k.key || '').startsWith('sk-stali-')));
     }
@@ -3418,7 +3418,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
     effectiveAiConfig.provider = currentProvider;
     effectiveAiConfig.apiKey = activeApiKey;
 
-    if (!activeApiKey && poolKeys.length === 0) {
+    if (!activeApiKey && poolKeys.length === 0 && currentProvider !== 'gemini') {
       setChatError({
         type: 'auth',
         badge: '401 Chưa Cấu Hình API Key',
@@ -3453,6 +3453,8 @@ Sự kiện cốt lõi: "${cleanScenario}"
     let lastParsedUsage: any = null;
     let upfrontCost = 0;
     const controller = new AbortController();
+    isUserInitiatedAbortRef.current = false;
+    abortControllerRef.current = controller;
 
     try {
       const historyForApi = historyBefore.map((m) => ({
@@ -3497,18 +3499,16 @@ Sự kiện cốt lõi: "${cleanScenario}"
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
-      isUserInitiatedAbortRef.current = false;
       startGeneratingTsRef.current = Date.now();
-      abortControllerRef.current = controller;
 
       isTimedOut = false;
       clearActiveAiTimers();
       timeoutTimerRef.current = setTimeout(() => {
         if (abortControllerRef.current === controller) {
           isTimedOut = true;
-          controller.abort();
+          controller.abort(new Error('AI phản hồi quá thời gian chờ.'));
         }
-      }, 180000);
+      }, 300000);
 
       // Dual Watchdog khi Regenerate có chốt an toàn
       hasReceivedFirstChunk = false;
@@ -3525,7 +3525,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
         watchdogTimerRef.current = setTimeout(() => {
           if (abortControllerRef.current === controller) {
             watchdogTimedOut = true;
-            controller.abort();
+            controller.abort(new Error('AI tạm ngưng gửi dữ liệu quá thời gian chờ.'));
           }
         }, actualTimeout);
       };
@@ -3544,13 +3544,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
       );
 
       // Thiết lập hiển thị variant mới ngay lập tức để stream
-      const replacedStoryNotes = isRegeneratingExistingModelMsg && targetModelMsg
-        ? extractStoryMetadata(getEffectiveMessageText(targetModelMsg)).notes : [];
-      const requestMemory = removeMemoryItems(buildSessionMemory(currentSess), replacedStoryNotes);
-      let requestWorld: ReturnType<typeof mergeWorld> = undefined;
-      for (const message of historyBefore) {
-        requestWorld = mergeWorld(requestWorld, extractStoryMetadata(getEffectiveMessageText(message)).world);
-      }
+      const { notes: requestMemory, world: requestWorld } = deriveStoryContext(historyBefore);
       let updatedVariants: MessageVariant[] = [];
       let newActiveIndex = 0;
       let newAiMsgId = `msg_${Date.now()}_m`;
@@ -3560,8 +3554,8 @@ Sự kiện cốt lõi: "${cleanScenario}"
       const loreTurn = computeLoreForTurn(
         sessionChars,
         historyForApi,
-        currentSess?.loreState,
-        (currentSess?.messageCount || 0) + 1
+        undefined,
+        historyForApi.length
       );
       const promptChars = applyOpeningLine(sessionChars, currentSess?.openingLine);
 
@@ -3630,6 +3624,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
           },
           messages: transportHistory,
           storyState: roleplayMode === 'roleplay' ? storyStateForRequest : undefined,
+          promptPreset: roleplayMode === 'roleplay' ? getEffectiveRoleplayPreset(isPureRandom) : loadPromptPreset(),
           aiConfig: {
             ...effectiveAiConfig,
             provider: currentProvider,
@@ -3708,7 +3703,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
               const heartbeatActive = parsed.heartbeat === true || Boolean(parsed.thought);
 
               if (heartbeatActive) {
-                resetWatchdog(60000);
+                resetWatchdog(hasReceivedFirstChunk ? 60000 : 90000);
               }
 
               if (deltaText) {
@@ -3796,9 +3791,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
         clearActiveAiTimers();
       }
 
-      // Ngay khi stream hoàn tất -> Tắt ngay trạng thái generating để nút "Đang phản hồi" biến mất lập tức!
-      setGeneratingSessionId(null);
-      abortControllerRef.current = null;
+      // Giữ trạng thái generating đến khối finally để đảm bảo cleanup hoàn tất.
 
       // [ĐÃ TẮT THEO YÊU CẦU] Quét sửa câu trả lời (repairStyleTics)
 
@@ -3832,8 +3825,9 @@ Sự kiện cốt lõi: "${cleanScenario}"
       const defaultSpeaker = sessionChars[0] ? sessionChars[0].name : 'AI';
       const storyLedger = splitStoryStateBlocks(accumulatedText);
       const parsedStory = extractCleanStoryText(storyLedger.prose, defaultSpeaker);
-      if (!workspaceActiveRef.current || auth.currentUser?.uid !== effectiveUid) return;
+      if (!workspaceActiveRef.current || (!isNoDbMode && auth.currentUser?.uid !== effectiveUid)) return;
       const aiReply = parsedStory.reply;
+      if (!visibleStoryText(aiReply).trim()) throw new Error('AI returned no visible story text.');
       const aiEmotion = parsedStory.emotion || 'Tự nhiên';
       setCurrentEmotion(aiEmotion);
 
@@ -3858,34 +3852,8 @@ Sự kiện cốt lõi: "${cleanScenario}"
 
       const storyMeta = extractStoryMetadata(accumulatedText);
 
-      // Drop metadata contributed by the variant being replaced so an abandoned
-      // variant cannot leave contradictory notes or world state behind.
-      const replacedNotes = (isRegeneratingExistingModelMsg && targetModelMsg)
-        ? extractStoryMetadata(getEffectiveMessageText(targetModelMsg)).notes
-        : [];
-      const baseMemory = removeMemoryItems(buildSessionMemory(currentSess), replacedNotes);
-      const mergedMemory = mergeMemoryItems(baseMemory, storyMeta.notes);
-
-      // World is a small 4-key map: reconstruct it from the most recent prior
-      // <world> tag (ignoring the abandoned variant) plus the new response.
-      let baseWorld: ReturnType<typeof mergeWorld> = undefined;
-      for (const message of historyBefore) {
-        baseWorld = mergeWorld(baseWorld, extractStoryMetadata(getEffectiveMessageText(message)).world);
-      }
-      const mergedWorld = mergeWorld(baseWorld, storyMeta.world);
-
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.id === activeSessionId
-            ? {
-                ...s,
-                narrativeMemory: mergedMemory,
-                currentWorld: mergedWorld,
-                storyMode: roleplayMode,
-              }
-            : s
-        )
-      );
+      const mergedMemory = mergeMemoryItems(requestMemory, storyMeta.notes);
+      const mergedWorld = mergeWorld(requestWorld, storyMeta.world);
 
       if (!isNoDbMode) (async () => {
         try {
@@ -3920,11 +3888,13 @@ Sự kiện cốt lõi: "${cleanScenario}"
         };
 
         const finalList = [...historyBefore, updatedModelMsg, ...afterMsgs];
+        refreshEditedStory(activeSessionId, finalList, roleplayMode);
         setGuestMessagesMap((prev) => ({
           ...prev,
           [activeSessionId]: finalList,
         }));
         setMessages(finalList);
+        scrollToChatBottom('smooth');
 
         // Cập nhật đa phiên bản trong Firestore an toàn chạy nền
         if (!isNoDbMode) (async () => {
@@ -3971,11 +3941,13 @@ Sự kiện cốt lõi: "${cleanScenario}"
         };
 
         const finalList = [...historyBefore, aiMsg, ...afterMsgs];
+        refreshEditedStory(activeSessionId, finalList, roleplayMode);
         setGuestMessagesMap((prev) => ({
           ...prev,
           [activeSessionId]: finalList,
         }));
         setMessages(finalList);
+        scrollToChatBottom('smooth');
 
         if (!isNoDbMode) (async () => {
           try {
@@ -4019,24 +3991,10 @@ Sự kiện cốt lõi: "${cleanScenario}"
         });
         setLastTurnCostVnd(0);
 
-        if (isRegeneratingExistingModelMsg && targetModelMsg) {
-          const originalVariants = (targetModelMsg.variants || []).slice(0, -1);
-          const lastIdx = Math.max(0, originalVariants.length - 1);
-          const restoredModelMsg = {
-            ...targetModelMsg,
-            variants: originalVariants,
-            activeVariantIndex: lastIdx,
-            content: originalVariants[lastIdx]?.text || '',
-          };
-          const restoredList = [...historyBefore, restoredModelMsg, ...afterMsgs];
-          setGuestMessagesMap((prev) => ({ ...prev, [activeSessionId]: restoredList }));
-          setMessages(restoredList);
-        } else {
-          const restoredList = [...historyBefore, ...afterMsgs];
-          setGuestMessagesMap((prev) => ({ ...prev, [activeSessionId]: restoredList }));
-          setMessages(restoredList);
-        }
       }
+
+      setGuestMessagesMap((previous) => ({ ...previous, [activeSessionId]: currentList }));
+      setMessages((previous) => previous[0]?.sessionId === activeSessionId ? currentList : previous);
 
       if (isUserInitiatedAbortRef.current) {
         setChatError({
@@ -4074,15 +4032,9 @@ Sự kiện cốt lõi: "${cleanScenario}"
   };
 
   const handleCopyMessage = (msgId: string, content: string) => {
-    const cleanText = content
-      .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-      .replace(/<note>[\s\S]*?<\/note>/gi, '')
-      .replace(/<world>[\s\S]*?<\/world>/gi, '')
-      .replace(/<world_state>[\s\S]*?<\/world_state>/gi, '')
-      .replace(/<story_state>[\s\S]*?<\/story_state>/gi, '')
-      .replace(/<story_state>[\s\S]*$/gi, '')
-      .trim();
-    navigator.clipboard.writeText(cleanText || content);
+    const cleanText = visibleStoryText(content).trim();
+    if (!cleanText) return;
+    navigator.clipboard.writeText(cleanText);
     setCopiedMsgId(msgId);
     setTimeout(() => setCopiedMsgId(null), 1800);
   };
@@ -4090,65 +4042,25 @@ Sự kiện cốt lõi: "${cleanScenario}"
   const handleSaveProfileAndConfig = async (updated: UserProfileData) => {
     setUserProfile(updated);
     setProfileSavedToast(true);
-    setTimeout(() => setProfileSavedToast(false), 2200);
+    setTimeout(() => setProfileSavedToast(false), 1800);
 
-    // Lưu bền vững vào localStorage
-    if (updated.aiConfig.provider) localStorage.setItem('dayo_ai_provider', updated.aiConfig.provider);
-    if (updated.aiConfig.provider === 'gemini' && updated.aiConfig.apiKey) {
-      localStorage.setItem('dayo_user_gemini_api_key', updated.aiConfig.apiKey);
-    } else if (updated.aiConfig.provider !== 'gemini') {
+    // Lưu bền vững 100% vào localStorage (không dùng Firestore)
+    const cleanProvider = updated.aiConfig.provider || 'gemini';
+    const cleanModel = String(updated.aiConfig.model || DEFAULT_AI_CONFIG.model || 'gemini-3.8-flash').replace(/^req\//, '');
+    setLocalItem('dayo_ai_provider', cleanProvider);
+    setLocalItem('dayo_ai_model', cleanModel);
+    setLocalItem(`dayo_ai_model_${cleanProvider}`, cleanModel);
+    if (cleanProvider === 'gemini' && updated.aiConfig.apiKey) {
+      setLocalItem('dayo_user_gemini_api_key', updated.aiConfig.apiKey);
+    } else if (cleanProvider !== 'gemini') {
       localStorage.removeItem('dayo_user_gemini_api_key');
     }
     if (Array.isArray(updated.aiConfig.apiKeysPool)) savePersistedKeysPool(updated.aiConfig.apiKeysPool);
-    if (updated.aiConfig.autoRotateKeys !== undefined) localStorage.setItem('dayo_auto_rotate_keys', String(updated.aiConfig.autoRotateKeys));
-    if (updated.aiConfig.customBaseUrl) localStorage.setItem('dayo_custom_base_url', updated.aiConfig.customBaseUrl);
-    try {
-      localStorage.setItem('dayo_user_profile', JSON.stringify(updated));
-    } catch (e) {
-      console.warn('Error caching user profile', e);
-    }
-
-    if (isNoDbMode) return;
-    const path = `users/${effectiveUid}`;
-    const t0 = performance.now();
-    try {
-      const existingProfile = await getDoc(doc(db, 'users', effectiveUid));
-      await setDoc(doc(db, 'users', effectiveUid), {
-        uid: effectiveUid,
-        createdAt: existingProfile.exists() ? existingProfile.data().createdAt : serverTimestamp(),
-        displayName: updated.displayName.trim().slice(0, 80),
-        personaName: updated.personaName.trim().slice(0, 80),
-        personaBio: updated.personaBio.trim().slice(0, 1000),
-        avatarTheme: updated.avatarTheme || 'sakura',
-        personas: Array.isArray(updated.personas) ? updated.personas : [],
-        selectedPersonaId: updated.selectedPersonaId || '',
-        aiConfig: {
-          model: updated.aiConfig.model,
-          provider: updated.aiConfig.provider || 'gemini',
-          temperature: Number(updated.aiConfig.temperature),
-          topP: Number(updated.aiConfig.topP),
-          frequencyPenalty: updated.aiConfig.frequencyPenalty ?? 0,
-          presencePenalty: updated.aiConfig.presencePenalty ?? 0,
-          topK: Math.round(Number(updated.aiConfig.topK)),
-          responseStyle: updated.aiConfig.responseStyle,
-          maxTokens: Math.round(Number(updated.aiConfig.maxTokens)),
-          autoRotateKeys: updated.aiConfig.autoRotateKeys !== false,
-          customBaseUrl: updated.aiConfig.customBaseUrl || '',
-          autoContinue: updated.aiConfig.autoContinue !== false,
-          // BẢO MẬT: Tuyệt đối KHÔNG lưu API Key hay Key Pool lên Firestore Cloud Database
-        },
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
-      recordDbOperation({
-        operation: OperationType.UPDATE,
-        path,
-        status: 'success',
-        latencyMs: Math.round(performance.now() - t0),
-        detail: 'Saved UserProfile and AI Config to Firestore',
-      });
-    } catch (err) {
-      console.warn('Firestore save profile fallback:', err);
-    }
+    if (updated.aiConfig.autoRotateKeys !== undefined) setLocalItem('dayo_auto_rotate_keys', String(updated.aiConfig.autoRotateKeys));
+    if (updated.aiConfig.customBaseUrl !== undefined) setLocalItem('dayo_custom_base_url', updated.aiConfig.customBaseUrl || '');
+    const { apiKeysPool: _pool, ...compactAiConfig } = updated.aiConfig;
+    setLocalItem('dayo_ai_config', JSON.stringify({ ...compactAiConfig, model: cleanModel, provider: cleanProvider }));
+    setLocalItem('dayo_user_profile', JSON.stringify(updated));
   };
 
   const handlePersonaFormUploadFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -5217,7 +5129,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
               title="Chế độ Riêng tư (Private No-DB) - Hoàn toàn không liên kết Database chung"
             >
               <span className="w-2 h-2 rounded-full bg-purple-500 animate-pulse shrink-0" />
-              <span>{typeof window !== 'undefined' && window.location.hostname.includes('quasardayo') ? 'Quasar (Private)' : 'No-DB Mode'}</span>
+              <span>IndexedDB</span>
             </div>
           ) : (
             <button
@@ -5246,7 +5158,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
           )}
 
           {/* User Account / Admin Badge & Logout */}
-          {accessSession && (
+          {!isNoDbMode && accessSession && (
             <div className="flex items-center gap-1.5 pl-1 border-l border-[#F7D4E3] dark:border-[#4A2C3B]">
               <button
                 type="button"
@@ -5921,8 +5833,9 @@ Sự kiện cốt lõi: "${cleanScenario}"
 
                     {/* Messages Stream */}
                     <div
+                      ref={messagesContainerRef}
                       onScroll={handleMessagesScroll}
-                      className="dayo-messages flex-1 overflow-y-auto px-3 sm:px-8 py-4 sm:py-6 space-y-4 sm:space-y-6"
+                      className="dayo-messages flex-1 overflow-y-auto px-3 sm:px-8 py-4 sm:py-6 space-y-4 sm:space-y-6 relative"
                     >
                       {visibleMessages.length === 0 && !isGenerating ? (
                         <div className="dayo-empty h-full flex flex-col items-center justify-center gap-2.5 text-xs text-[#9E6B80] dark:text-[#C79EB0] text-center px-4">
@@ -6252,6 +6165,19 @@ Sự kiện cốt lõi: "${cleanScenario}"
                         </div>
                       )}
 
+                      {showScrollBottomBtn && visibleMessages.length > 0 && (
+                        <div className="sticky bottom-3 left-0 right-0 flex justify-center pointer-events-none z-20">
+                          <button
+                            type="button"
+                            onClick={() => scrollToChatBottom('smooth')}
+                            className="pointer-events-auto px-3.5 py-1.5 rounded-full bg-[#FFE8F2]/95 dark:bg-[#3D2230]/95 hover:bg-[#F9BDD7] dark:hover:bg-[#523042] text-[#7A3654] dark:text-[#FAD2E1] border border-[#E58BB1] shadow-md text-xs font-bold transition-all cursor-pointer active:scale-95"
+                            title="Kéo xuống cuối đoạn chat"
+                          >
+                            ↓ Cuối đoạn chat
+                          </button>
+                        </div>
+                      )}
+
                       <div ref={chatEndRef} />
                     </div>
 
@@ -6344,7 +6270,13 @@ Sự kiện cốt lõi: "${cleanScenario}"
 
                             <button
                               type="button"
-                              onClick={() => setDirectorEnabled((prev) => !prev)}
+                              onClick={() =>
+                                setDirectorEnabled((prev) => {
+                                  const next = !prev;
+                                  setLocalItem('dayo_director_enabled', String(next));
+                                  return next;
+                                })
+                              }
                               aria-pressed={directorEnabled}
                               className={`px-2.5 py-0.5 rounded-full border transition-colors cursor-pointer font-semibold ${directorEnabled ? 'bg-[#F9BDD7] text-[#5C3244] border-[#E58BB1]' : 'bg-transparent text-[#6E4253] dark:text-[#F4C2D7] border-[#F5C6DA] dark:border-[#523042]'}`}
                             >

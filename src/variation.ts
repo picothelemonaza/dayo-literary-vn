@@ -117,10 +117,10 @@ export function detectRepeatedMotifs(
 }
 
 const BANDS: Record<Exclude<ReturnType<typeof variationBand>, 'off'>, string> = {
-  low: 'Mức thấp: giữ nguyên tuyến truyện và bối cảnh hiện tại. Đổi chi tiết nhỏ trong tầm tay (ánh sáng, âm thanh nền, một đồ vật được dùng khác đi). Không thêm nhân vật hay tình huống mới.',
-  mid: 'Mức vừa: mỗi lượt đổi đúng một chi tiết cụ thể — cách vào cảnh, một đồ vật, một âm thanh, hoặc người chủ động trong cảnh. Không đổi tuyến truyện; cấm mở cảnh theo khuôn cũ.',
-  high: 'Mức cao: mỗi lượt phải có một biến số ngoài dự tính nhưng có căn cứ (người thứ ba, tin nhắn, sự cố, manh mối, thông tin làm đổi cách hiểu sự việc). Đổi góc nhìn hoặc địa điểm phụ sau mỗi 2-3 lượt.',
-  max: 'Mức tối đa: bứt khỏi quỹ đạo quen thuộc. Mỗi lượt phải có ít nhất một yếu tố chưa từng xuất hiện trong hội thoại (không gian mới, nhân vật mới, hoặc một sự thật làm đảo cách hiểu cũ). Cấm mở cảnh trùng mô-típ đã dùng; nếu bí thì đổi người kể hoặc đổi địa điểm, KHÔNG thêm drama vô cớ.',
+  low: 'Nhịp gần: bám mạch hiện tại, có thể khai thác chi tiết nhỏ đã có giá trị đối với cảnh.',
+  mid: 'Nhịp linh hoạt: nếu cảnh cần chuyển động, thử thay ai chủ động hoặc để đồ vật, quan hệ và cam kết cũ phát sinh hệ quả.',
+  high: 'Biên độ rộng: ưu tiên một biến chuyển khó đoán có nguyên nhân và dấu vết. Có thể để một cảnh yên diễn ra trọn nhịp.',
+  max: 'Biên độ tối đa: sẵn sàng đổi cách hiểu của người đọc khi dữ kiện có căn cứ. Giữ góc nhìn người chơi và cho chi tiết cũ trở lại với vai trò mới.',
 };
 
 export function buildVariationSection(percent: number, motifs: RepeatedMotifs): string {

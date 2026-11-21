@@ -1,8 +1,5 @@
 import 'dotenv/config';
 import express from 'express';
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, HarmCategory, HarmBlockThreshold, ThinkingLevel } from '@google/genai';
 import { buildMasterSystemInstruction, compactBudgetWithReminder, splitOutputContract, weaveTurnReminder } from './systemPromptCore.js';
 import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, sanitizePreset } from './src/promptPreset.js';
@@ -14,53 +11,6 @@ import { buildRepairPrompt, parseRepairs } from './src/sentenceRepair.js';
 import { buildKnowledgeRepairPrompt } from './src/knowledgeGuard.js';
 import { thinkingConfigFor } from './src/thinkingConfig.js';
 import { DEFAULT_COMPACT_BUDGET, compactChatHistory as sharedCompactHistory, sanitizeAlternatingTurns as sharedSanitizeTurns, isRoleplayRequest } from './roleplayContext.js';
-import {
-  clearSessionCookie,
-  requireAdmin,
-  requireSession,
-} from './serverAuth.js';
-import { installFirebaseAccountRoutes } from './firebaseAccountRoutes.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const SYNC_CONFIG_FILE = path.join(__dirname, 'sync_device_config.json');
-
-function getStoredMasterUid(): string | null {
-  try {
-    if (fs.existsSync(SYNC_CONFIG_FILE)) {
-      const data = JSON.parse(fs.readFileSync(SYNC_CONFIG_FILE, 'utf-8'));
-      if (typeof data.masterUid === 'string' && data.masterUid.trim()) {
-        return data.masterUid.trim();
-      }
-    }
-  } catch (e) {
-    console.warn('Error reading sync config file', e);
-  }
-  return null;
-}
-
-function saveStoredMasterUid(uid: string) {
-  try {
-    fs.writeFileSync(
-      SYNC_CONFIG_FILE,
-      JSON.stringify(
-        {
-          masterUid: uid.trim(),
-          updatedAt: new Date().toISOString(),
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
-    return true;
-  } catch (e) {
-    console.error('Error writing sync config file', e);
-    return false;
-  }
-}
-
 function resolveGeminiModel(m?: string): string {
   if (m && typeof m === 'string' && m.trim()) {
     const trimmed = m.trim();
@@ -81,8 +31,15 @@ function isRateLimitOrRotatableError(err: unknown): boolean {
   if (!err) return false;
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
+  const status = (err as any)?.status;
   return (
+    status === 429 ||
+    status === 503 ||
+    status === 401 ||
+    status === 403 ||
     lower.includes('429') ||
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
     lower.includes('resource_exhausted') ||
     lower.includes('rate limit') ||
     lower.includes('ratelimit') ||
@@ -97,6 +54,63 @@ function isRateLimitOrRotatableError(err: unknown): boolean {
     lower.includes('401') ||
     lower.includes('403')
   );
+}
+
+function extractUpstreamStatusCode(err: unknown): number {
+  if (err instanceof Error && err.name === 'TimeoutError') {
+    return 504;
+  }
+  const numericStatus = Number((err as any)?.status ?? (err as any)?.code);
+  if ([400, 401, 403, 404, 408, 429, 502, 503, 504].includes(numericStatus)) {
+    return numericStatus;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const bracketMatch = msg.match(/\[[A-Z0-9_ -]+?\s+(400|401|403|404|408|429|502|503|504)\]/);
+  if (bracketMatch) {
+    return Number(bracketMatch[1]);
+  }
+  const lower = msg.toLowerCase();
+  if (lower.includes('429') || lower.includes('resource_exhausted')) return 429;
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand') || lower.includes('overloaded')) return 503;
+  if (lower.includes('504') || lower.includes('deadline_exceeded') || lower.includes('quá thời gian chờ')) return 504;
+  return 500;
+}
+
+function formatRoleplayErrorMessage(err: unknown): string {
+  const name = err instanceof Error ? err.name : '';
+  let msg = err instanceof Error ? err.message : String(err || '');
+  const lower = msg.toLowerCase();
+  if (
+    name === 'AbortError' ||
+    name === 'TimeoutError' ||
+    lower.includes('this operation was aborted') ||
+    lower.includes('the operation was aborted due to timeout')
+  ) {
+    return 'AI phản hồi quá thời gian chờ hoặc kết nối đã bị hủy. Vui lòng thử lại.';
+  }
+  // Rút gọn chuỗi JSON lồng nhau từ Google ApiError nếu có nhưng giữ lại mã lỗi để client phân loại đúng
+  for (let depth = 0; depth < 2; depth++) {
+    try {
+      const jsonStart = msg.indexOf('{');
+      if (jsonStart === -1) break;
+      const parsed = JSON.parse(msg.slice(jsonStart));
+      const inner = parsed?.error && typeof parsed.error === 'object' ? parsed.error : parsed;
+      const innerMsg = typeof inner?.message === 'string' ? inner.message.trim() : '';
+      if (!innerMsg) break;
+      const innerCode = inner?.code || (err as any)?.status || '';
+      const innerStatus = typeof inner?.status === 'string' ? inner.status : '';
+      const prefix = [innerCode, innerStatus].filter(Boolean).join(' ');
+      if (innerMsg.startsWith('{') && depth === 0) {
+        msg = innerMsg;
+        continue;
+      }
+      msg = prefix ? `[GEMINI ${prefix}] ${innerMsg}` : innerMsg;
+      break;
+    } catch {
+      break;
+    }
+  }
+  return msg || 'Lỗi kết nối máy chủ AI';
 }
 
 function resolveProviderBaseUrl(provider: string, customBaseUrl?: string, apiKey?: string): string {
@@ -430,36 +444,43 @@ async function fetchLiveModelsFromProvider(provider: string, apiKey?: string, cu
   }
 
   if (p === 'gemini') {
-    const key = apiKey;
+    const key = (apiKey || process.env.GEMINI_API_KEY || '').trim();
     if (key) {
       try {
-        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`, {
-          signal: AbortSignal.timeout(12000),
+        const genAi = new GoogleGenAI({
+          apiKey: key,
+          httpOptions: {
+            timeout: 12000,
+            headers: { 'User-Agent': 'aistudio-build' },
+          },
         });
-        if (resp.ok) {
-          const data = await resp.json() as any;
-          const rawModels = Array.isArray(data?.models) ? data.models : [];
-          const valid = rawModels
-            .filter((m: any) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-            .map((m: any) => ({
-              id: m.name.replace(/^models\//, ''),
-              name: m.displayName || m.name.replace(/^models\//, ''),
-              description: m.description,
-              isFree: true,
-            }));
-          if (valid.length > 0) return valid;
+        const pager = await genAi.models.list();
+        const valid: Array<{ id: string; name: string; description?: string; isFree: boolean }> = [];
+        for await (const m of pager) {
+          const actions = (m as any).supportedActions || (m as any).supportedGenerationMethods || [];
+          if (!Array.isArray(actions) || actions.length === 0 || actions.includes('generateContent')) {
+            const rawName = String(m.name || '').replace(/^models\//, '');
+            if (rawName) {
+              valid.push({
+                id: rawName,
+                name: m.displayName || rawName,
+                description: m.description,
+                isFree: true,
+              });
+            }
+          }
         }
+        if (valid.length > 0) return valid;
       } catch (e) {
         console.warn('Lỗi fetch Google Gemini models live:', e);
       }
     }
     // Fallback danh sách model mặc định
     return [
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Khuyên Dùng)', isFree: true },
-      { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash (Ổn Định & Nhanh)', isFree: true },
-      { id: 'gemini-2.0-flash-lite', name: 'Gemini 2.0 Flash-Lite (Siêu Nhẹ)', isFree: true },
-      { id: 'gemini-1.5-flash', name: 'Gemini 1.5 Flash (Kinh Điển)', isFree: true },
-      { id: 'gemini-1.5-pro', name: 'Gemini 1.5 Pro (Tư Duy Sâu)', isFree: true },
+      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash (Khuyên Dùng)', isFree: true },
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen (Tư Duy Sâu)', isFree: true },
+      { id: 'gemini-3.1-flash-lite', name: 'Gemini 3.1 Flash-Lite (Siêu Nhẹ)', isFree: true },
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash (Ổn Định & Nhanh)', isFree: true },
       { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro (Cao Cấp)', isFree: true },
     ];
   }
@@ -608,6 +629,7 @@ app.use((req, _res, next) => {
   if (
     !url.startsWith('/api') &&
     (url.startsWith('/roleplay/') ||
+      url.startsWith('/gemini/') ||
       url === '/health' ||
       url.startsWith('/health?') ||
       url === '/models' ||
@@ -620,38 +642,172 @@ app.use((req, _res, next) => {
 });
 
 app.use(express.json({ limit: '10mb' }));
-installFirebaseAccountRoutes(app);
-
-  // Xác thực truy cập: tài khoản do chủ app cấp qua biến môi trường
-   app.post('/api/auth/login', (_req, res) => {
-    res.status(410).json({ error: 'Use Firebase sign-in.', code: 'FIREBASE_AUTH_REQUIRED' });
-  });
-
-  app.get('/api/auth/session', requireSession, (_req, res) => {
-    res.json({ session: res.locals.session });
-  });
-
-  app.post('/api/auth/logout', (req, res) => {
-    clearSessionCookie(req, res);
-    res.json({ success: true });
-  });
-
-  app.get('/api/auth/status', (_req, res) => {
-    res.json({ configured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim()), provider: 'firebase' });
-  });
-
   // Health & API status endpoint
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
       engine: 'gemini-3.8-flash',
-      hasApiKey: false,
+      hasApiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
       timestamp: new Date().toISOString(),
     });
   });
 
+  // Server-side Gemini endpoints for direct/client Gemini operations
+  app.post('/api/gemini/test', async (req, res) => {
+    try {
+      const activeKey = String(req.body?.apiKey || process.env.GEMINI_API_KEY || '').trim();
+      if (!activeKey) {
+        res.status(400).json({ error: 'Chưa có Gemini API Key trên máy chủ.' });
+        return;
+      }
+      const model = resolveGeminiModel(req.body?.model || 'gemini-3.8-flash');
+      const genAi = new GoogleGenAI({
+        apiKey: activeKey,
+        httpOptions: {
+          timeout: 20000,
+          headers: { 'User-Agent': 'aistudio-build' },
+        },
+      });
+      await genAi.models.generateContent({
+        model,
+        contents: 'ping',
+      });
+      res.json({ ok: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/gemini/generate', async (req, res) => {
+    try {
+      const activeKey = String(req.body?.apiKey || process.env.GEMINI_API_KEY || '').trim();
+      if (!activeKey) {
+        res.status(400).json({ error: 'Chưa có Gemini API Key trên máy chủ.' });
+        return;
+      }
+      const model = resolveGeminiModel(req.body?.model || 'gemini-3.8-flash');
+      const systemInstruction = typeof req.body?.systemInstruction === 'string' ? req.body.systemInstruction : undefined;
+      const contents = req.body?.contents || '';
+      const temperature = typeof req.body?.temperature === 'number' ? req.body.temperature : 0.85;
+      const maxOutputTokens = typeof req.body?.maxOutputTokens === 'number' ? req.body.maxOutputTokens : 2048;
+
+      const genAi = new GoogleGenAI({
+        apiKey: activeKey,
+        httpOptions: {
+          timeout: 180000,
+          headers: { 'User-Agent': 'aistudio-build' },
+          retryOptions: {
+            attempts: 2,
+            initialDelay: 0.5,
+            maxDelay: 1.5,
+            httpStatusCodes: [408, 429, 500, 502, 503, 504],
+          },
+        },
+      });
+      const response = await genAi.models.generateContent({
+        model,
+        contents,
+        config: {
+          ...(systemInstruction ? { systemInstruction } : {}),
+          temperature,
+          maxOutputTokens,
+        },
+      });
+      res.json({
+        text: response.text || '',
+        candidates: response.candidates || [],
+      });
+    } catch (err: unknown) {
+      const msg = formatRoleplayErrorMessage(err);
+      res.status(extractUpstreamStatusCode(err)).json({ error: msg });
+    }
+  });
+
+  app.post('/api/gemini/stream', async (req, res) => {
+    const streamAbort = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) streamAbort.abort();
+    };
+    res.on('close', onClose);
+    try {
+      const activeKey = String(req.body?.apiKey || process.env.GEMINI_API_KEY || '').trim();
+      if (!activeKey) {
+        res.status(400).json({ error: 'Chưa có Gemini API Key trên máy chủ.' });
+        return;
+      }
+      const model = resolveGeminiModel(req.body?.model || 'gemini-3.8-flash');
+      const systemInstruction = typeof req.body?.systemInstruction === 'string' ? req.body.systemInstruction : undefined;
+      const contents = req.body?.contents || '';
+      const temperature = typeof req.body?.temperature === 'number' ? req.body.temperature : 0.85;
+      const maxOutputTokens = typeof req.body?.maxOutputTokens === 'number' ? req.body.maxOutputTokens : 2048;
+
+      const genAi = new GoogleGenAI({
+        apiKey: activeKey,
+        httpOptions: {
+          headers: { 'User-Agent': 'aistudio-build' },
+          retryOptions: {
+            attempts: 2,
+            initialDelay: 0.5,
+            maxDelay: 1.5,
+            httpStatusCodes: [408, 429, 500, 502, 503, 504],
+          },
+        },
+      });
+      const connectAbort = new AbortController();
+      const connectTimer = setTimeout(() => connectAbort.abort(new DOMException('Connect timeout', 'TimeoutError')), 120000);
+      let streamResult: AsyncIterable<any>;
+      try {
+        streamResult = await genAi.models.generateContentStream({
+          model,
+          contents,
+          config: {
+            abortSignal: AbortSignal.any([streamAbort.signal, connectAbort.signal]),
+            ...(systemInstruction ? { systemInstruction } : {}),
+            temperature,
+            maxOutputTokens,
+          },
+        });
+      } finally {
+        clearTimeout(connectTimer);
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      });
+
+      for await (const chunk of streamResult) {
+        if (res.writableEnded || streamAbort.signal.aborted) break;
+        let text = '';
+        try {
+          text = chunk.text || '';
+        } catch {}
+        res.write(`data: ${JSON.stringify({ text, candidates: chunk.candidates || [] })}\n\n`);
+      }
+      if (!res.writableEnded && !streamAbort.signal.aborted) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+    } catch (err: unknown) {
+      if (streamAbort.signal.aborted || res.writableEnded) return;
+      const msg = formatRoleplayErrorMessage(err);
+      if (res.headersSent) {
+        res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      res.status(extractUpstreamStatusCode(err)).json({ error: msg });
+    } finally {
+      res.off('close', onClose);
+    }
+  });
+
   // Fetch Realtime Models Endpoint from Upstream Providers
-  app.post('/api/models/fetch', requireSession, async (req, res) => {
+  app.post('/api/models/fetch', async (req, res) => {
     try {
       const { provider, apiKey, customBaseUrl } = req.body;
       const models = await fetchLiveModelsFromProvider(provider, apiKey, customBaseUrl);
@@ -668,52 +824,15 @@ installFirebaseAccountRoutes(app);
     }
   });
 
-  // Device & Cloud Firebase Shared Sync Endpoints
-  app.get('/api/sync/info', requireSession, (_req, res) => {
-    let masterUid = getStoredMasterUid();
-    if (!masterUid) {
-      masterUid = 'dayo_master_workspace';
-      saveStoredMasterUid(masterUid);
-    }
-    res.json({
-      masterUid,
-      isConfigured: true,
-      timestamp: new Date().toISOString(),
-    });
-  });
-
-  app.post('/api/sync/claim', requireAdmin, (req, res) => {
-    const { uid, override } = req.body;
-    let currentMaster = getStoredMasterUid();
-    if (!currentMaster || override) {
-      if (typeof uid === 'string' && uid.trim()) {
-        const nextMaster = uid.trim();
-        if (!saveStoredMasterUid(nextMaster)) {
-          return res.status(503).json({ error: 'Không thể lưu mã đồng bộ trên máy chủ.' });
-        }
-        currentMaster = nextMaster;
-      }
-    }
-    res.json({
-      masterUid: currentMaster || 'dayo_master_workspace',
-      success: true,
-    });
-  });
-
-  app.post('/api/sync/set-id', requireAdmin, (req, res) => {
-    const { uid } = req.body;
-    if (typeof uid === 'string' && uid.trim()) {
-      if (!saveStoredMasterUid(uid.trim())) {
-        return res.status(503).json({ error: 'Không thể lưu mã đồng bộ trên máy chủ.' });
-      }
-      res.json({ masterUid: uid.trim(), success: true });
-    } else {
-      res.status(400).json({ error: 'Mã UID không hợp lệ' });
-    }
-  });
-
   // Main Roleplay Chat Completion Endpoint
-  app.post('/api/roleplay/chat', requireSession, async (req, res) => {
+  app.post('/api/roleplay/chat', async (req, res) => {
+    const requestAbortController = new AbortController();
+    const onResponseClose = () => {
+      if (!res.writableEnded) {
+        requestAbortController.abort();
+      }
+    };
+    res.on('close', onResponseClose);
     try {
       const {
         character,
@@ -732,7 +851,7 @@ installFirebaseAccountRoutes(app);
         roleplayMode,
         loreInjections,
       } = req.body;
-      const isStreaming = stream === true;
+      const isStreaming = stream !== false;
       const wantsPreview = req.body?.preview === true;
 
       const hasSpecifiedCharacters =
@@ -805,6 +924,9 @@ installFirebaseAccountRoutes(app);
           candidateKeys.push(k);
         }
       }
+      if (provider === 'gemini' && candidateKeys.length === 0 && process.env.GEMINI_API_KEY?.trim()) {
+        candidateKeys.push(process.env.GEMINI_API_KEY.trim());
+      }
 
       if (candidateKeys.length === 0 && !wantsPreview) {
         res.status(400).json({
@@ -836,6 +958,7 @@ installFirebaseAccountRoutes(app);
         charList,
         userPersona,
         sessionLore: isFreeChat ? [] : sessionLore,
+        recentContext: Array.isArray(messages) ? messages.slice(-5).map((message: { content: string }) => String(message?.content ?? "").slice(-1200)).join("\n") : "",
         storyState: isFreeChat ? undefined : storyState,
         responseStyle,
         maxTokens,
@@ -858,7 +981,7 @@ installFirebaseAccountRoutes(app);
           { contractMarker: CONTRACT_MARKER, characterNames: charList.map((c) => c.name) }
         ),
         promptPreset,
-        { contractMarker: CONTRACT_MARKER }
+        { contractMarker: CONTRACT_MARKER, messages }
       );
 
       // Cơ chế Ngầm Tự Động Compact Lịch Sử (Auto-Compact Memory)
@@ -892,7 +1015,7 @@ installFirebaseAccountRoutes(app);
         const previewMessages: Array<{ role: string; content: string }> = weaveTurnReminder(recentMessages.map((m: any) => ({
           role: m.role === 'model' || m.role === 'assistant' ? 'assistant' : 'user',
           content: String(m.content || ''),
-        })));
+        })), !isFreeChat);
         if (outputContract) {
           const lastTurn = previewMessages[previewMessages.length - 1];
           if (lastTurn && lastTurn.role === 'user') {
@@ -929,40 +1052,67 @@ installFirebaseAccountRoutes(app);
         try {
           if (provider === 'gemini') {
             selectedModel = resolveGeminiModel(aiConfig?.model);
+            const hasNextBackupKey = autoRotate && kIdx < candidateKeys.length - 1;
             const clientAi = new GoogleGenAI({
-              apiKey: usedKey,
+              apiKey: usedKey || process.env.GEMINI_API_KEY,
               httpOptions: {
-                timeout: 55000,
-                headers: { 'User-Agent': 'dayo-roleplay-studio' },
+                // Chỉ gắn hard timeout tổng trên non-streaming; với streaming tách riêng pha chờ kết nối
+                // để luồng dài + suy nghĩ sâu không bị SDK tự hủy ngang ở mốc 180s.
+                ...(isStreaming ? {} : { timeout: 180000 }),
+                headers: { 'User-Agent': 'aistudio-build' },
+                retryOptions: {
+                  attempts: hasNextBackupKey ? 1 : 2,
+                  initialDelay: 0.5,
+                  maxDelay: 1.5,
+                  httpStatusCodes: [408, 429, 500, 502, 503, 504],
+                },
               },
             });
 
-            const formattedContents = recentMessages.map((m: { role: string; content: string }) => ({
+            const formattedContents = weaveTurnReminder(recentMessages.map((m: { role: string; content: string }) => ({
               role: (m.role === 'model' || m.role === 'assistant') ? 'model' : 'user',
-              parts: [{ text: String(m.content || '') }],
+              content: String(m.content || ''),
+            })), !isFreeChat).map((m) => ({
+              role: m.role,
+              parts: [{ text: m.content }],
             }));
 
             // The SDK types thinkingLevel as an enum, while the REST path in directChatService sends
-            // the same uppercase strings on the wire. Keep the level in one place.
+            // the same uppercase strings on the wire. Bật includeThoughts khi streaming để Gemini
+            // phát gói thought sớm -> server chuyển thành { heartbeat: true } giữ kết nối sống.
             const requestedThinking = thinkingConfigFor(selectedModel);
             const geminiThinking = requestedThinking
-              ? { thinkingLevel: requestedThinking.thinkingLevel === 'LOW' ? ThinkingLevel.LOW : ThinkingLevel.HIGH }
+              ? {
+                  thinkingLevel: requestedThinking.thinkingLevel === 'LOW' ? ThinkingLevel.LOW : ThinkingLevel.HIGH,
+                  ...(isStreaming ? { includeThoughts: true } : {}),
+                }
               : undefined;
 
             if (isStreaming) {
-              const streamResult = await clientAi.models.generateContentStream({
-                model: selectedModel,
-                contents: formattedContents,
-                config: {
-                  systemInstruction,
-                  temperature,
-                  topP,
-                  topK,
-                  maxOutputTokens: Math.min(131072, Math.max(128, maxTokens)),
-                  stopSequences,
-                  ...(geminiThinking ? { thinkingConfig: geminiThinking } : {}),
-                },
-              });
+              const connectAbortController = new AbortController();
+              const connectTimer = setTimeout(
+                () => connectAbortController.abort(new DOMException('Connect timeout', 'TimeoutError')),
+                120000
+              );
+              let streamResult: AsyncIterable<any>;
+              try {
+                streamResult = await clientAi.models.generateContentStream({
+                  model: selectedModel,
+                  contents: formattedContents,
+                  config: {
+                    abortSignal: AbortSignal.any([requestAbortController.signal, connectAbortController.signal]),
+                    systemInstruction: effectiveSystemInstruction,
+                    temperature,
+                    topP,
+                    topK,
+                    maxOutputTokens: Math.min(131072, Math.max(128, maxTokens)),
+                    stopSequences,
+                    ...(geminiThinking ? { thinkingConfig: geminiThinking } : {}),
+                  },
+                });
+              } finally {
+                clearTimeout(connectTimer);
+              }
 
               res.writeHead(200, {
                 'Content-Type': 'text/event-stream; charset=utf-8',
@@ -971,57 +1121,79 @@ installFirebaseAccountRoutes(app);
                 'X-Accel-Buffering': 'no',
               });
 
-              let geminiChunkCount = 0;
+              let geminiEventCount = 0;
+              let geminiTextChunkCount = 0;
               let geminiHasError = false;
-              for await (const chunk of streamResult) {
-                if (res.writableEnded) break;
-                if ((chunk as any).usageMetadata) {
-                  const u = (chunk as any).usageMetadata;
-                  res.write(`data: ${JSON.stringify({
-                    usage: {
-                      prompt_tokens: u.promptTokenCount,
-                      completion_tokens: u.candidatesTokenCount,
-                      total_tokens: u.totalTokenCount,
-                      prompt_tokens_details: { cached_tokens: u.cachedContentTokenCount || 0 },
+              let idleTimer: ReturnType<typeof setTimeout> | null = null;
+              const resetServerStreamIdleTimer = () => {
+                if (idleTimer) clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => {
+                  requestAbortController.abort(new DOMException('Stream idle timeout', 'TimeoutError'));
+                }, 120000);
+              };
+              resetServerStreamIdleTimer();
+              try {
+                for await (const chunk of streamResult) {
+                  if (res.writableEnded || requestAbortController.signal.aborted) break;
+                  resetServerStreamIdleTimer();
+                  if ((chunk as any).usageMetadata) {
+                    const u = (chunk as any).usageMetadata;
+                    res.write(`data: ${JSON.stringify({
+                      usage: {
+                        prompt_tokens: u.promptTokenCount,
+                        completion_tokens: u.candidatesTokenCount,
+                        total_tokens: u.totalTokenCount,
+                        prompt_tokens_details: { cached_tokens: u.cachedContentTokenCount || 0 },
+                      }
+                    })}\n\n`);
+                  }
+                  let text = '';
+                  try {
+                    text = chunk.text || '';
+                  } catch {}
+                  let thought = '';
+                  const candidate = chunk.candidates?.[0];
+                  const parts = candidate?.content?.parts;
+                  if (Array.isArray(parts)) {
+                    for (const p of parts) {
+                      if ((p as any).thought && (p as any).text) {
+                        thought += (p as any).text;
+                      }
                     }
-                  })}\n\n`);
-                }
-                let text = '';
-                try {
-                  text = chunk.text || '';
-                } catch {}
-                let thought = '';
-                const candidate = chunk.candidates?.[0];
-                const parts = candidate?.content?.parts;
-                if (Array.isArray(parts)) {
-                  for (const p of parts) {
-                    if ((p as any).thought && (p as any).text) {
-                      thought += (p as any).text;
+                    text = parts.filter((part) => !(part as any).thought).map((part) => part.text || '').join('');
+                  }
+                  if (text || thought) {
+                    geminiEventCount++;
+                    if (text) geminiTextChunkCount++;
+                    res.write(`data: ${JSON.stringify({ text, heartbeat: Boolean(thought) })}\n\n`);
+                  }
+                  if (candidate?.finishReason && candidate.finishReason !== 'STOP' && candidate.finishReason !== 'MAX_TOKENS') {
+                    if (geminiTextChunkCount === 0) {
+                      geminiHasError = true;
+                      res.write(`data: ${JSON.stringify({ error: `AI từ chối phản hồi do bộ lọc an toàn (${candidate.finishReason}). Vui lòng điều chỉnh tin nhắn hoặc chuyển model.` })}\n\n`);
                     }
                   }
-                  text = parts.filter((part) => !(part as any).thought).map((part) => part.text || '').join('');
                 }
-                if (text || thought) {
-                  geminiChunkCount++;
-                  res.write(`data: ${JSON.stringify({ text, heartbeat: Boolean(thought) })}\n\n`);
+              } catch (streamErr: unknown) {
+                if (!res.writableEnded && !requestAbortController.signal.aborted) {
+                  geminiHasError = true;
+                  res.write(`data: ${JSON.stringify({ error: formatRoleplayErrorMessage(streamErr) })}\n\n`);
                 }
-                if (candidate?.finishReason && candidate.finishReason !== 'STOP' && candidate.finishReason !== 'MAX_TOKENS') {
-                  if (geminiChunkCount === 0) {
-                    geminiHasError = true;
-                    res.write(`data: ${JSON.stringify({ error: `AI từ chối phản hồi do bộ lọc an toàn (${candidate.finishReason}). Vui lòng điều chỉnh tin nhắn hoặc chuyển model.` })}\n\n`);
-                  }
-                }
+              } finally {
+                if (idleTimer) clearTimeout(idleTimer);
               }
-              if (geminiChunkCount === 0 && !geminiHasError) {
-                res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+              if (!res.writableEnded && !requestAbortController.signal.aborted) {
+                if (geminiTextChunkCount === 0 && !geminiHasError) {
+                  res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+                }
+                res.write('data: [DONE]\n\n');
+                res.end();
               }
-              res.write('data: [DONE]\n\n');
-              res.end();
               return;
             }
 
             const timeoutPromise = new Promise((_, reject) =>
-              setTimeout(() => reject(new Error('Hệ thống AI phản hồi quá thời gian (55s timeout). Vui lòng thử lại.')), 55000)
+              setTimeout(() => reject(new Error('Hệ thống AI phản hồi quá thời gian (180s timeout). Vui lòng thử lại.')), 180000)
             );
 
             const response = await Promise.race([
@@ -1029,7 +1201,8 @@ installFirebaseAccountRoutes(app);
                 model: selectedModel,
                 contents: formattedContents,
                 config: {
-                  systemInstruction,
+                  abortSignal: requestAbortController.signal,
+                  systemInstruction: effectiveSystemInstruction,
                   temperature,
                   topP,
                   topK,
@@ -1133,7 +1306,7 @@ installFirebaseAccountRoutes(app);
               ...weaveTurnReminder(recentMessages.map((m: { role: string; content: string }) => ({
                 role: (m.role === 'model' || m.role === 'assistant') ? 'assistant' : 'user',
                 content: String(m.content || ''),
-              }))),
+              })), !isFreeChat),
             ];
             if (outputContract) {
               const lastTurn = openAiMessages[openAiMessages.length - 1];
@@ -1212,12 +1385,22 @@ installFirebaseAccountRoutes(app);
               openAiBody.stream = true;
               openAiBody.stream_options = { include_usage: true };
 
-              let resp = await fetch(endpointUrl, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify(openAiBody),
-                signal: AbortSignal.timeout(55000),
-              });
+              const openAiConnectAbort = new AbortController();
+              const openAiConnectTimer = setTimeout(
+                () => openAiConnectAbort.abort(new DOMException('Connect timeout', 'TimeoutError')),
+                120000
+              );
+              let resp: globalThis.Response;
+              try {
+                resp = await fetch(endpointUrl, {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify(openAiBody),
+                  signal: AbortSignal.any([requestAbortController.signal, openAiConnectAbort.signal]),
+                });
+              } finally {
+                clearTimeout(openAiConnectTimer);
+              }
 
               // Nếu Stali từ chối /chat/completions (hoặc model claude yêu cầu Messages API), tự động chuyển sang /v1/messages
               if (!resp.ok && isStali) {
@@ -1244,12 +1427,22 @@ installFirebaseAccountRoutes(app);
                     anthropicBody.effort = 'high';
                     anthropicBody.thinking = { type: 'between_tools' };
                   }
-                  const msgResp = await fetch('https://api.stali.vn/v1/messages', {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify(anthropicBody),
-                    signal: AbortSignal.timeout(55000),
-                  });
+                  const msgConnectAbort = new AbortController();
+                  const msgConnectTimer = setTimeout(
+                    () => msgConnectAbort.abort(new DOMException('Connect timeout', 'TimeoutError')),
+                    120000
+                  );
+                  let msgResp: globalThis.Response;
+                  try {
+                    msgResp = await fetch('https://api.stali.vn/v1/messages', {
+                      method: 'POST',
+                      headers,
+                      body: JSON.stringify(anthropicBody),
+                      signal: AbortSignal.any([requestAbortController.signal, msgConnectAbort.signal]),
+                    });
+                  } finally {
+                    clearTimeout(msgConnectTimer);
+                  }
                   if (msgResp.ok) {
                     resp = msgResp;
                   }
@@ -1315,13 +1508,14 @@ installFirebaseAccountRoutes(app);
               let openAiChunkCount = 0;
               let openAiHasError = false;
 
-              while (true) {
-                if (res.writableEnded) break;
-                const { done, value } = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n');
-                buffer = lines.pop() || '';
+              try {
+                while (true) {
+                  if (res.writableEnded || requestAbortController.signal.aborted) break;
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  buffer += decoder.decode(value, { stream: true });
+                  const lines = buffer.split('\n');
+                  buffer = lines.pop() || '';
 
                 for (const line of lines) {
                   const trimmed = line.trim();
@@ -1408,12 +1602,20 @@ installFirebaseAccountRoutes(app);
                   }
                 }
               }
-
-              if (openAiChunkCount === 0 && !openAiHasError && !res.writableEnded) {
-                res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào hoặc luồng bị ngắt. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+              } catch (streamErr: unknown) {
+                if (!res.writableEnded && !requestAbortController.signal.aborted) {
+                  openAiHasError = true;
+                  res.write(`data: ${JSON.stringify({ error: formatRoleplayErrorMessage(streamErr) })}\n\n`);
+                }
               }
-              res.write('data: [DONE]\n\n');
-              res.end();
+
+              if (!res.writableEnded && !requestAbortController.signal.aborted) {
+                if (openAiChunkCount === 0 && !openAiHasError) {
+                  res.write(`data: ${JSON.stringify({ error: 'AI không trả về nội dung nào hoặc luồng bị ngắt. Vui lòng bấm Tạo lại câu trả lời.' })}\n\n`);
+                }
+                res.write('data: [DONE]\n\n');
+                res.end();
+              }
               return;
             }
 
@@ -1421,7 +1623,7 @@ installFirebaseAccountRoutes(app);
               method: 'POST',
               headers,
               body: JSON.stringify(openAiBody),
-                      signal: AbortSignal.timeout(55000),
+              signal: AbortSignal.any([requestAbortController.signal, AbortSignal.timeout(180000)]),
             });
 
             // Nếu Stali từ chối /chat/completions (hoặc model claude yêu cầu Messages API), tự động chuyển sang /v1/messages
@@ -1452,7 +1654,7 @@ installFirebaseAccountRoutes(app);
                   method: 'POST',
                   headers,
                   body: JSON.stringify(anthropicBody),
-                  signal: AbortSignal.timeout(55000),
+                  signal: AbortSignal.any([requestAbortController.signal, AbortSignal.timeout(180000)]),
                 });
                 if (msgResp.ok) {
                   resp = msgResp;
@@ -1553,6 +1755,9 @@ installFirebaseAccountRoutes(app);
           // Thành công -> thoát khỏi vòng lặp xoay key
           break;
         } catch (err: unknown) {
+          if (requestAbortController.signal.aborted) {
+            throw err;
+          }
           lastAttemptError = err instanceof Error ? err : new Error(String(err));
           console.warn(`[Key Rotation] Key #${kIdx + 1} (${maskApiKey(usedKey)}) thất bại: ${lastAttemptError.message}`);
 
@@ -1590,17 +1795,20 @@ installFirebaseAccountRoutes(app);
         activeKeyMasked: maskApiKey(usedKey),
       });
     } catch (error: unknown) {
-      if (res.headersSent || res.writableEnded) {
+      if (requestAbortController.signal.aborted || res.headersSent || res.writableEnded) {
         return;
       }
-      const errMsg = error instanceof Error ? error.message : 'Lỗi kết nối máy chủ AI';
+      const errMsg = formatRoleplayErrorMessage(error);
+      const statusCode = extractUpstreamStatusCode(error);
       console.error('Gemini Roleplay Error:', errMsg);
-      res.status(500).json({ error: errMsg });
+      res.status(statusCode).json({ error: errMsg });
+    } finally {
+      res.off('close', onResponseClose);
     }
   });
 
   // AI Character Concept Generator (helps users auto-fill a rich character sheet)
-  app.post('/api/roleplay/generate-character', requireSession, async (req, res) => {
+  app.post('/api/roleplay/generate-character', async (req, res) => {
     try {
       const { concept, apiKey } = req.body;
       if (!concept || typeof concept !== 'string') {
@@ -1608,7 +1816,7 @@ installFirebaseAccountRoutes(app);
         return;
       }
 
-      const activeApiKey = apiKey;
+      const activeApiKey = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
       if (!activeApiKey) {
         res.status(400).json({ error: 'Chưa có Gemini API Key. Vui lòng nhập API Key.' });
         return;
@@ -1617,7 +1825,7 @@ installFirebaseAccountRoutes(app);
       const genAi = new GoogleGenAI({
         apiKey: activeApiKey,
         httpOptions: {
-          headers: { 'User-Agent': 'dayo-roleplay-studio' },
+          headers: { 'User-Agent': 'aistudio-build' },
         },
       });
 
@@ -1666,20 +1874,21 @@ installFirebaseAccountRoutes(app);
 
   // AI Lorebook Generator: raw notes in, lorebook blocks out. The model only drafts; the parser
   // decides whether the draft is usable, so a chatty answer becomes an error instead of bad lore.
-  app.post('/api/roleplay/generate-lore', requireSession, async (req, res) => {
+  app.post('/api/roleplay/generate-lore', async (req, res) => {
     try {
       const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText.trim() : '';
       if (rawText.length < 20) {
         res.status(400).json({ error: 'Paste more source text.' });
         return;
       }
-      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+      const provider = String(req.body?.provider || 'apiz').toLowerCase();
+      const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+      const apiKey = rawKey || (provider === 'gemini' ? String(process.env.GEMINI_API_KEY || '').trim() : '');
       if (!apiKey) {
         res.status(400).json({ error: 'No API key. Add one in AI settings.' });
         return;
       }
 
-      const provider = String(req.body?.provider || 'apiz').toLowerCase();
       const model = String(req.body?.model || 'gemini-3.8-flash');
       const characterName = String(req.body?.characterName || '').slice(0, 80);
 
@@ -1711,7 +1920,7 @@ installFirebaseAccountRoutes(app);
       if (provider === 'gemini') {
         const genAi = new GoogleGenAI({
           apiKey,
-          httpOptions: { headers: { 'User-Agent': 'dayo-roleplay-studio' } },
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
         });
         const response = await genAi.models.generateContent({
           model,
@@ -1764,7 +1973,7 @@ installFirebaseAccountRoutes(app);
   // Sentence-level repair: rewrites only the flagged sentences of an already-written reply.
   // A whole-reply retry costs a full turn; this costs a few hundred tokens and leaves the rest of
   // the prose, the dialogue and the ledger byte-identical.
-  app.post('/api/roleplay/rewrite-sentences', requireSession, async (_req, res) => {
+  app.post('/api/roleplay/rewrite-sentences', async (_req, res) => {
     // Đã tắt tính năng gọi AI (Gemini / upstream) quét sửa câu trả lời theo yêu cầu
     res.json({ rewritten: [] });
   });

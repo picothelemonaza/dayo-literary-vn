@@ -1,15 +1,3 @@
-/**
- * Bộ quay chi tiết dạng TAG ẨN — client chỉ cắm tag, AI tự quay.
- *
- * Thay cho danh sách hardcode: mỗi chiều là một tag `<key,range=N>`. `range` là số ứng viên AI phải
- * tự dựng ngầm cho lượt này (AI biết bối cảnh nên dựng được 200 quốc gia, 150 sự kiện... hợp cảnh),
- * rồi tự sinh chỉ số trong [1..N] và lấy ứng viên thứ đó — mọi ứng viên xác suất bằng nhau.
- *
- * Client không giữ danh sách, không giữ lịch sử, không quay hộ: AI tự lo cả bước chọn và bước nhớ
- * (ghi giá trị đã dùng vào <story_state>). Client chỉ có một việc: cắm tag vào prompt và bóc tag nếu
- * model lỡ in ra.
- */
-
 export interface RandomTag {
   key: string;
   label: string;
@@ -49,20 +37,76 @@ export function resolveTags(overrides: Record<string, unknown> = {}): RandomTag[
   }));
 }
 
-export function buildTagInstruction(tags: RandomTag[] = RANDOM_TAGS): string {
-  const lines = [
-    '[TAG QUAY NGẪU NHIÊN — TAG ẨN, KHÔNG ĐƯỢC IN RA, KHÔNG NHẮC TỚI]',
-    'Các tag dưới đây là lệnh quay cho lượt này, không phải nội dung truyện:',
-    ...tags.map((tag) => `${tagFor(tag)}  → ${tag.label}`),
-    '',
-    'Cách xử lý từng tag:',
-    '1. Tự dựng NGẦM đúng `range` ứng viên hợp bối cảnh hiện tại. `range` chỉ là số ứng viên của lượt, không phải giới hạn của thế giới thật và không phải danh sách cố định.',
-    '2. Mọi ứng viên xác suất bằng nhau. Tự sinh một chỉ số ngẫu nhiên trong [1..range] TRƯỚC, rồi lấy ứng viên thứ đó. Cấm lấy ứng viên đầu danh sách, cấm ưu tiên cái quen thuộc hay cái vừa nghĩ ra trước.',
-    '3. Loại khỏi danh sách ứng viên những giá trị đã xuất hiện trong lịch sử hội thoại hoặc trong <story_state>. Chi tiết nào đề bài/card đã xác lập thì giữ nguyên, không quay lại, không ghi đè.',
-    '4. Mỗi lượt chỉ dùng 2-4 chi tiết phù hợp cảnh nhất trong số đã quay; phần còn lại để dành lượt sau. Không nhồi đủ danh sách, không đổi toàn bộ bối cảnh giữa cảnh.',
-    '5. Không in tag, không liệt kê ứng viên, không kể việc đã quay. Ghi giá trị đã dùng vào <story_state> dưới dạng fact ngắn (ví dụ: "Bối cảnh: Iceland, đêm tuyết") để lượt sau không lặp lại.',
-  ];
-  return lines.join('\n');
+const SCENE_CUES = [
+  [
+    "region",
+    "Một tập quán địa phương ảnh hưởng đến việc đang làm",
+    ""
+  ],
+  [
+    "time",
+    "Một lịch hẹn hoặc hạn chót đã có bắt đầu ảnh hưởng đến cảnh",
+    "lịch hẹn|hạn chót|đến giờ"
+  ],
+  [
+    "event",
+    "Một sự kiện ngoài tầm nhìn để lại dấu vết mà người chơi có thể kiểm tra",
+    "điện thoại reo|tiếng gõ cửa|chuông reo|cửa bật mở"
+  ],
+  [
+    "palette",
+    "Một vật đã xuất hiện đổi công dụng hoặc đổi chủ",
+    "phát hiện.*(?:chiếc|món)|lộ ra.*(?:chiếc|món)"
+  ],
+  [
+    "situation",
+    "Một NPC phải lựa chọn giữa hai nghĩa vụ hoặc lợi ích đã gieo",
+    "tối hậu thư|buộc phải chọn"
+  ],
+  [
+    "location",
+    "Một nơi đã có lý do để đến trở thành lựa chọn khả thi",
+    "vừa bước vào|bất ngờ xuất hiện"
+  ],
+  [
+    "weather",
+    "Một điều kiện môi trường đã có làm thay đổi cách nhân vật hành động",
+    "mất điện|cúp điện|mưa đột ngột"
+  ],
+  [
+    "ambience",
+    "Một thói quen hoặc quan hệ thường ngày của NPC có hệ quả nhỏ",
+    ""
+  ]
+] as const;
+
+export function buildSceneOpportunity(
+  messages: ReadonlyArray<{ role: string; content: string }> = [],
+  overrides: Record<string, number> = {},
+): string {
+  const recent = Array.isArray(messages)
+    ? messages.slice(-12).filter((message) => message && typeof message.content === 'string')
+    : [];
+  const seedText = recent.map(({ role, content }) => role + content.slice(-600)).join('\n');
+  let seed = 2166136261;
+  for (const character of seedText) seed = Math.imul(seed ^ character.charCodeAt(0), 16777619);
+  const roll = seed >>> 0;
+  if (roll % 4 === 0) return '';
+  const replies = recent
+    .filter(({ role }) => role === 'model' || role === 'assistant')
+    .slice(-4)
+    .map(({ content }) => content.replace(/<(thought|note|world|story_state)>[\s\S]*?<\/\1>/gi, ''));
+  const available = SCENE_CUES.filter(([, , pattern]) =>
+    !pattern || replies.filter((reply) => new RegExp(pattern, 'iu').test(reply)).length < 2
+  );
+  const weighted = available.map(([key, label]) => ({
+    label,
+    weight: overrides[key] === undefined ? 1 : Math.max(0.25, Math.min(4, clampRange(overrides[key], 100) / 100)),
+  }));
+  const total = weighted.reduce((sum, cue) => sum + cue.weight, 0);
+  let draw = (roll / 2 ** 32) * total;
+  const cue = weighted.find(({ weight }) => (draw -= weight) < 0);
+  return cue?.label ?? '';
 }
 
 const TAG_PATTERN = /<(?:region|time|event|palette|situation|location|weather|ambience)(?:\s*,\s*range\s*=\s*\d+)?>|<[a-z]+,\s*range\s*=\s*\d+>/gi;
@@ -79,12 +123,13 @@ export function stripRandomTags(text: string): string {
 export function applyRandomizerPrompt<T extends { randomizer?: boolean; randomRanges?: Record<string, number> }>(
   prompt: string,
   preset: T,
-  options: { contractMarker: string }
+  options: { contractMarker: string; messages?: ReadonlyArray<{ role: string; content: string }> }
 ): string {
   if (!preset || preset.randomizer !== true) return prompt;
   const text = String(prompt || '');
   const at = text.lastIndexOf(options.contractMarker);
   if (at === -1) return text;
-  const tags = resolveTags(preset.randomRanges || {});
-  return `${text.slice(0, at)}\n\n${buildTagInstruction(tags)}${text.slice(at)}`;
+  const cue = buildSceneOpportunity(options.messages, preset.randomRanges);
+  if (!cue) return text;
+  return `${text.slice(0, at)}\n\nCƠ HỘI DIỄN BIẾN (tùy chọn, tối đa một): ${cue}. Chỉ dùng khi có căn cứ từ lịch sử hoặc thế giới hiện tại. Có thể trì hoãn hoặc bỏ qua để giữ nhịp. Không nhắc đến gợi ý trong lời kể.${text.slice(at)}`;
 }

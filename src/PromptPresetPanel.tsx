@@ -20,12 +20,28 @@ const FLAGS: Array<{ key: keyof Pick<PromptPreset, 'sonize' | 'faithMode' | 'pri
   { key: 'priority', label: 'Priority' },
   { key: 'bannedWords', label: 'Words' },
   { key: 'continuity', label: 'Continuity' },
-  { key: 'randomizer', label: 'Randomizer' },
+  { key: 'randomizer', label: "Gợi ý diễn biến" },
 ];
 
+function loadInitialPanelPreset(): PromptPreset {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('dayo_prompt_preset') : null;
+    if (!raw) {
+      return {
+        disabledSections: [],
+        extraInstructions: '',
+        variation: 65,
+        randomizer: true,
+        bannedWords: true,
+      };
+    }
+  } catch {}
+  return loadPromptPreset();
+}
+
 export function PromptPresetPanel() {
-  const [preset, setPreset] = useState<PromptPreset>(() => loadPromptPreset());
-  const [variation, setVariation] = useState<number>(() => clampVariation(loadPromptPreset().variation));
+  const [preset, setPreset] = useState<PromptPreset>(() => loadInitialPanelPreset());
+  const [variation, setVariation] = useState<number>(() => clampVariation(loadInitialPanelPreset().variation));
   const [savedAt, setSavedAt] = useState<number>(0);
 
   const commit = (next: PromptPreset) => {
@@ -73,10 +89,11 @@ export function PromptPresetPanel() {
             max={100}
             step={5}
             value={variation}
-            onChange={(e) => setVariation(Number(e.target.value))}
-            onMouseUp={() => commit({ ...preset, variation: variation > 0 ? variation : undefined })}
-            onTouchEnd={() => commit({ ...preset, variation: variation > 0 ? variation : undefined })}
-            onKeyUp={() => commit({ ...preset, variation: variation > 0 ? variation : undefined })}
+            onChange={(e) => {
+              const nextVal = Number(e.target.value);
+              setVariation(nextVal);
+              commit({ ...preset, variation: nextVal > 0 ? nextVal : undefined });
+            }}
             className="flex-1 accent-[#E895B7] cursor-pointer"
           />
           <span className="tabular-nums w-8 text-right">{variation}</span>

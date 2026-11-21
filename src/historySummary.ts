@@ -117,14 +117,39 @@ export async function summarizeHistory(params: {
   signal?: AbortSignal;
 }): Promise<{ summary: string; text: string } | null> {
   const { messages, throughIndex, previousSummary, config, signal } = params;
-  const key = resolveSummaryKey(config);
-  if (!key) return null;
-
   const provider = String(config.provider || '').toLowerCase();
+  const key = resolveSummaryKey(config);
+  const { system, user } = buildSummaryPrompt(messages, throughIndex, previousSummary);
+
+  if (provider === 'gemini') {
+    try {
+      const res = await fetch('/api/gemini/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal,
+        body: JSON.stringify({
+          apiKey: key,
+          model: String(config.model || 'gemini-3.8-flash').replace(/^req\//, ''),
+          systemInstruction: system,
+          contents: user,
+          temperature: 0.2,
+          maxOutputTokens: 700,
+        }),
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      const text = String(json?.text ?? '').trim();
+      const summary = formatSummary(text, throughIndex);
+      return summary ? { summary, text } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!key) return null;
   const url = resolveProviderBaseUrl(provider, config.customBaseUrl, key);
   if (!url) return null;
 
-  const { system, user } = buildSummaryPrompt(messages, throughIndex, previousSummary);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${key}`,
