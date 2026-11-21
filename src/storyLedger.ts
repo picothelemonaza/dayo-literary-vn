@@ -445,12 +445,18 @@ function mergeInPlace(target: StoryState, delta: StoryState): void {
     for (const thread of delta.threads) {
       const previous = threads.get(thread.id);
       if (previous && (previous.kind !== thread.kind || previous.status === 'resolved' && thread.status === 'open')) continue;
-      threads.delete(thread.id);
-      threads.set(thread.id, {
+      const next = {
         ...thread,
         due: thread.due ?? previous?.due,
         knownBy: thread.knownBy ?? previous?.knownBy,
-      });
+      };
+      const scope = (item: StoryThread) => item.knownBy?.map(normalizeKey).sort().join('\u0000');
+      if (previous && previous.status === next.status
+        && normalizeKey(previous.text) === normalizeKey(next.text)
+        && normalizeKey(previous.due ?? '') === normalizeKey(next.due ?? '')
+        && scope(previous) === scope(next)) continue;
+      threads.delete(thread.id);
+      threads.set(thread.id, next);
     }
     const items = [...threads.values()];
     target.threads = [

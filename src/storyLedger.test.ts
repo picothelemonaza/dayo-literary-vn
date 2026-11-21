@@ -235,3 +235,16 @@ test('open appointments survive 30 turns and a resolved appointment cannot be re
   assert.equal(mergeStoryStates(history).threads?.[0].status, 'open');
   assert.equal(extractStoryState(tag({ threads: [{ ...appointment, id: '../unsafe' }] })).threads, undefined);
 });
+
+test('repeating the same open work does not make it newer than actual developments', () => {
+  const first = {
+    id: 'handover', kind: 'obligation', status: 'open', text: 'Hand over the keys',
+    source: 'shift log', due: '04:15', knownBy: ['Mai', 'An'],
+  };
+  const second = { ...first, id: 'key-holder', kind: 'object', text: 'The guard has the cabinet key' };
+  const old = extractStoryState(tag({ threads: [first, second] }));
+  const repeated = extractStoryState(tag({ threads: [{ ...first, knownBy: ['An', 'Mai'], source: 'said again' }] }));
+  assert.deepEqual(mergeStoryState(old, repeated).threads?.map((thread) => thread.id), ['handover', 'key-holder']);
+  const changed = extractStoryState(tag({ threads: [{ ...first, knownBy: ['An'] }] }));
+  assert.deepEqual(mergeStoryState(old, changed).threads?.map((thread) => thread.id), ['key-holder', 'handover']);
+});
