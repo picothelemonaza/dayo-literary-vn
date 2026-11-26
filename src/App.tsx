@@ -2452,9 +2452,6 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       });
       console.info(`💸 [UPFRONT DEDUCT]: -${upfrontCost} VND for ${modelForTurn}`);
 
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
       startGeneratingTsRef.current = Date.now();
 
       aiMsgId = `msg_${Date.now()}_m`;
@@ -3488,9 +3485,6 @@ Sự kiện cốt lõi: "${cleanScenario}"
       });
       console.info(`💸 [UPFRONT DEDUCT]: -${upfrontCost} VND for ${modelForTurn}`);
 
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
       startGeneratingTsRef.current = Date.now();
 
       isTimedOut = false;
@@ -3969,7 +3963,7 @@ Sự kiện cốt lõi: "${cleanScenario}"
       }
     } catch (err: unknown) {
       if (!workspaceActiveRef.current) return;
-      console.error('Regenerate error:', err);
+      if (!controller.signal.aborted) console.error('Regenerate error:', err);
       if (upfrontCost > 0 && !hasReceivedFirstChunk && !accumulatedText.trim()) {
         // Hoàn lại tiền tạm trừ upfrontCost vì tạo lại thất bại
         setSessionCostVnd((prev) => {
