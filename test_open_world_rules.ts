@@ -12,7 +12,7 @@ const prompt = buildMasterSystemInstruction({
 
 // Open-world / living-characters semantics (assert intent, not obsolete slogans).
 const required = [
-  'đa dạng toàn cầu',
+  'Giữ phong tục, tên gọi, quan hệ và cách ứng xử theo bối cảnh của card',
   'Thế giới vận hành theo quy luật và lợi ích riêng',
   'con người độc lập, đa chiều',
   'mục tiêu, thói quen, năng lực, giới hạn',

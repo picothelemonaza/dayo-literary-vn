@@ -76,6 +76,8 @@ assert.ok(prompt.includes('Nhân vật phụ không phải phông nền'));
 assert.ok(prompt.includes('ảnh hưởng tới lựa chọn và hướng đi của cốt truyện'));
 assert.ok(prompt.includes('cho hai nhân vật đáp nhau trực tiếp'));
 assert.ok(prompt.includes('Có thể để câu đáp đứng một mình'));
+assert.ok(prompt.includes('Đưa tôi cái hộp đó.'));
+assert.ok(prompt.includes('cần phân biệt hai thứ'));
 assert.ok(!prompt.includes('Thoại phải có EQ và IQ'));
 assert.ok(prompt.includes('Không Việt hóa phong tục'));
 assert.ok(prompt.includes('nghề nghiệp, tầng lớp, quan hệ, sở thích và mâu thuẫn'));
@@ -289,3 +291,6 @@ assert.equal(endsModel[endsModel.length - 1].content, 'Respond to the latest req
 assert.ok(!endsModel[endsModel.length - 1].content.includes('*'));
 
 console.log('Roleplay prompt and context tests passed.');
+
+assert.ok(prompt.includes('Giữ câu hỏi lựa chọn khi người nghe thực sự có hai phương án'));
+assert.ok(prompt.includes('lựa chọn giả và câu kết giải nghĩa điều cảnh vừa cho thấy'));
