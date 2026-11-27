@@ -63,4 +63,17 @@ assert.ok(injected.trimEnd().endsWith('nội dung'), 'contract body must stay la
 // Free chat has no contract: the dial must not invent one.
 assert.equal(applyVariationPrompt('Bạn là trợ lý.', { variation: 90 }, replies, options), 'Bạn là trợ lý.');
 
+// 6. Catch repeated Vietnamese colors, compound objects, and place names right from 2 replies.
+const twoTurnRepeat = [
+  { role: 'assistant', content: 'Trong quán nhậu, cô đặt tách sứ màu vàng xuống cạnh khay đỏ.' },
+  { role: 'user', content: 'Tôi nhìn sang.' },
+  { role: 'assistant', content: 'Giữa quán nhậu ồn ào, tách sứ dưới ánh đèn vàng vẫn nằm cạnh khay đỏ.' },
+];
+const twoMotifs = detectRepeatedMotifs(twoTurnRepeat);
+const detectedTexts = twoMotifs.words.map((w) => w.text);
+assert.ok(detectedTexts.includes('vàng'), 'repeated color (vàng) must be caught on 2nd reply');
+assert.ok(detectedTexts.includes('đỏ'), 'repeated 2-char color (đỏ) must be caught despite length < 3');
+assert.ok(detectedTexts.includes('quán nhậu'), 'repeated compound location (quán nhậu) must be caught');
+assert.ok(detectedTexts.includes('tách sứ'), 'repeated compound object (tách sứ) must be caught');
+
 console.log('variation tests passed');

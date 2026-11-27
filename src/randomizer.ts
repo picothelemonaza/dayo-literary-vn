@@ -152,6 +152,6 @@ export function applyRandomizerPrompt<T extends { randomizer?: boolean; randomRa
   const texture = pickDetailTexture(options.messages);
   return `${text.slice(0, at)}\n\nCƠ HỘI DIỄN BIẾN & CHẤT LIỆU ĐỜI SỐNG (tùy chọn, chọn phần hợp logic trước - sau của cảnh):
 - Hướng phát triển tình huống: ${cue}.
-- Chất liệu xung quanh gợi mở: làm tươi cảnh bằng ${texture} (chỉ chọn chi tiết khớp bối cảnh đã xác lập, không tự đổi trang phục của người chơi).
+- Chất liệu xung quanh gợi mở: làm tươi cảnh bằng ${texture} (chỉ chọn 1–2 nét thoáng qua khớp bối cảnh, không gắn màu sắc thừa, không nhai lại tên địa điểm hay đạo cụ cũ, không tự đổi trang phục của người chơi).
 Có thể biến tấu, trì hoãn hoặc bỏ qua nếu cảnh đang căng thẳng theo mạch riêng; tuyệt đối không nhắc đến gợi ý này trong lời kể.${text.slice(at)}`;
 }

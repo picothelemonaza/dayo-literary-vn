@@ -27,11 +27,18 @@ export interface RepeatedMotifs {
 const STOP_WORDS = new Set([
   'của', 'và', 'một', 'những', 'các', 'có', 'không', 'được', 'trong', 'khi', 'đã', 'là', 'cho',
   'với', 'này', 'đó', 'thì', 'mà', 'để', 'ra', 'lên', 'xuống', 'lại', 'rồi', 'như', 'nhưng',
-  'rất', 'cũng', 'vẫn', 'chỉ', 'đang', 'sẽ', 'từ', 'đến', 'về', 'phía', 'bên', 'trên', 'dưới',
-  'sau', 'trước', 'giữa', 'người', 'cái', 'con', 'thứ', 'việc', 'điều', 'nó', 'hắn', 'cô', 'anh',
+  'rất', 'cũng', 'vẫn', 'chỉ', 'đang', 'sẽ', 'từ', 'đến', 'về', 'phía', 'bên', 'trên', 'trước',
+  'dưới', 'sau', 'giữa', 'người', 'cái', 'con', 'thứ', 'việc', 'điều', 'nó', 'hắn', 'cô', 'anh',
   'chị', 'em', 'tôi', 'mình', 'bạn', 'chúng', 'ai', 'gì', 'sao', 'nào', 'ở', 'tại', 'bằng',
   'theo', 'qua', 'tới', 'rằng', 'nên', 'hay', 'hoặc', 'vì', 'do', 'nếu', 'chứ', 'nhé', 'vậy',
   'thế', 'đâu', 'đấy', 'kia', 'nữa', 'luôn', 'thật', 'quá', 'hơn', 'kém', 'cùng', 'mỗi', 'vào',
+  'nhìn', 'thấy', 'nghe', 'nói', 'hỏi', 'đáp', 'bước', 'đứng', 'ngồi', 'đặt', 'cầm', 'lấy', 'đưa',
+  'quay', 'giữ', 'mở', 'đóng', 'kéo', 'đẩy', 'chưa', 'vừa', 'mới', 'còn', 'hết', 'xong', 'lúc',
+  'khiến', 'phải', 'cần', 'muốn', 'biết', 'nghĩ', 'làm', 'sang', 'ngoài', 'cạnh', 'gần', 'xa',
+]);
+
+const COLOR_WORDS = new Set([
+  'đỏ', 'vàng', 'xanh', 'trắng', 'đen', 'xám', 'nâu', 'tím', 'hồng', 'cam', 'bạc', 'lục', 'lam', 'chàm',
 ]);
 
 const BLOCK_TAGS = /<(story_state|world|note|thought)>[\s\S]*?<\/\1>/gi;
@@ -75,24 +82,48 @@ export function detectRepeatedMotifs(
     .map((m) => proseOf(m.content))
     .filter((t) => t.length > 0);
 
-  if (replies.length < 3) return { openings: [], words: [], starters: [] };
+  if (replies.length < 2) return { openings: [], words: [], starters: [] };
 
   const openingCount = new Map<string, { text: string; count: number }>();
   const wordDocs = new Map<string, { text: string; count: number }>();
+  const phraseDocs = new Map<string, { text: string; count: number }>();
+  const colorDocs = new Map<string, { text: string; count: number }>();
   const starterCount = new Map<string, number>();
   let sentences = 0;
 
   for (const reply of replies) {
-    const head = wordsOf(reply).slice(0, 5).join(' ');
+    const tokens = wordsOf(reply);
+    const head = tokens.slice(0, 5).join(' ');
     if (head.split(' ').length >= 3) {
       const seen = openingCount.get(head);
       openingCount.set(head, seen ? { ...seen, count: seen.count + 1 } : { text: head, count: 1 });
     }
 
-    const unique = new Set(wordsOf(reply).filter((w) => w.length >= 4 && !STOP_WORDS.has(w) && !excluded.has(w)));
-    for (const word of unique) {
+    // Bắt cả từ đơn >= 3 ký tự (bao phủ tiếng Việt 1 âm tiết: bàn, ghế, đèn, cốc, hẻm, ngõ...) và từ màu sắc (kể cả 2 ký tự như "đỏ").
+    const uniqueWords = new Set(
+      tokens.filter((w) => !STOP_WORDS.has(w) && !excluded.has(w) && (w.length >= 3 || COLOR_WORDS.has(w)))
+    );
+    for (const word of uniqueWords) {
+      if (COLOR_WORDS.has(word)) {
+        const seenColor = colorDocs.get(word);
+        colorDocs.set(word, seenColor ? { ...seenColor, count: seenColor.count + 1 } : { text: word, count: 1 });
+      }
       const seen = wordDocs.get(word);
       wordDocs.set(word, seen ? { ...seen, count: seen.count + 1 } : { text: word, count: 1 });
+    }
+
+    // Bắt cụm 2 âm tiết lặp lại (tên địa điểm, tên đồ vật kép: "bàn gỗ", "ánh đèn", "quán nhậu", "tách trà"...).
+    const uniquePhrases = new Set<string>();
+    for (let i = 0; i + 1 < tokens.length; i++) {
+      const a = tokens[i];
+      const b = tokens[i + 1];
+      if (STOP_WORDS.has(a) || STOP_WORDS.has(b) || excluded.has(a) || excluded.has(b)) continue;
+      if (a.length < 2 || b.length < 2) continue;
+      uniquePhrases.add(`${a} ${b}`);
+    }
+    for (const phrase of uniquePhrases) {
+      const seen = phraseDocs.get(phrase);
+      phraseDocs.set(phrase, seen ? { ...seen, count: seen.count + 1 } : { text: phrase, count: 1 });
     }
 
     for (const sentence of reply.split(/[.!?…]+/)) {
@@ -103,8 +134,16 @@ export function detectRepeatedMotifs(
     }
   }
 
+  const minDocCount = replies.length >= 3 ? 3 : 2;
   const openings = [...openingCount.values()].filter((o) => o.count >= 2).sort((a, b) => b.count - a.count).slice(0, 3);
-  const words = [...wordDocs.values()].filter((w) => w.count >= 3).sort((a, b) => b.count - a.count).slice(0, 4);
+  const topColors = [...colorDocs.values()].filter((c) => c.count >= 2).sort((a, b) => b.count - a.count).slice(0, 3);
+  const topSingleWords = [...wordDocs.values()]
+    .filter((w) => w.count >= minDocCount && !COLOR_WORDS.has(w.text))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 4);
+  const topPhrases = [...phraseDocs.values()].filter((p) => p.count >= 2).sort((a, b) => b.count - a.count).slice(0, 4);
+  // Gộp màu sắc + từ đơn + cụm địa điểm/đồ vật vào chung danh sách words để vừa giữ nguyên kiểu dữ liệu vừa quét chính xác tiếng Việt.
+  const words = [...topColors, ...topSingleWords, ...topPhrases].slice(0, 10);
   const starters = sentences >= 8
     ? [...starterCount.entries()]
         .filter(([word, count]) => count / sentences >= 0.4 && word.length >= 2)
@@ -135,7 +174,7 @@ export function buildVariationSection(percent: number, motifs: RepeatedMotifs): 
     repeated.push(`- Mở cảnh bằng "${opening.text}" đã dùng ${opening.count} lượt: vào cảnh bằng cách khác — hành động đang dở, âm thanh lạc nhịp, hoặc câu thoại giữa chừng.`);
   }
   if (motifs.words.length > 0) {
-    repeated.push(`- Từ/đồ vật lặp nhiều lượt: ${motifs.words.map((w) => `"${w.text}"`).join(', ')}. Thay bằng chi tiết khác cùng vai trò, cụ thể hơn.`);
+    repeated.push(`- Địa điểm, đồ vật hoặc màu sắc đang bị lặp lại ở các lượt gần đây: ${motifs.words.map((w) => `"${w.text}"`).join(', ')}. Lượt này KHÔNG gọi lại các cụm/từ/màu sắc này nữa (lược bỏ hẳn tính từ màu, gọi tắt hoặc chuyển điểm nhìn sang hoạt động và chi tiết khác).`);
   }
   for (const starter of motifs.starters) {
     repeated.push(`- ${starter.share}% số câu mở bằng "${starter.text}": đổi chủ thể hoặc đảo trật tự câu.`);

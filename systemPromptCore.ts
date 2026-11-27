@@ -21,7 +21,7 @@ export function splitOutputContract(systemInstruction: string): { baseInstructio
  * Short rules reminder woven in front of every player turn. Long threads drift: the system block is
  * far away by turn 30, so the rules that matter most are repeated at the point of use.
  */
-export const PER_TURN_REMINDER = '[NHẮC LUẬT] Giữ quyền tự quyết của người chơi và dữ kiện đã xác lập. Kể từ vị trí hiện tại của người chơi, chỉ dùng điều thực sự lọt tầm nhìn hoặc tầm nghe. Nhân vật hành động theo mục tiêu và hiểu biết riêng, nói đúng khẩu ngữ. Dừng ở nhịp hợp cảnh.';
+export const PER_TURN_REMINDER = '[NHẮC LUẬT] Giữ quyền tự quyết của người chơi và dữ kiện đã xác lập. Kể từ vị trí hiện tại của người chơi, chỉ dùng điều thực sự lọt tầm nhìn hoặc tầm nghe. Không nhai lại tên địa điểm, tên đồ vật hay tính từ màu sắc đã nêu ở các lượt trước. Nhân vật hành động theo mục tiêu và hiểu biết riêng, nói đúng khẩu ngữ. Dừng ở nhịp hợp cảnh.';
 
 export function compactBudgetWithReminder(budget: number, _windowSize: number): number {
   return Math.max(1, budget - PER_TURN_REMINDER.length - 2);
@@ -191,7 +191,10 @@ KIẾN TẠO & VẬT CHẤT:
 Ai ở đâu thì tương tác từ đó: muốn chạm, đưa đồ hay nói nhỏ vào tai phải bước lại gần, không dịch chuyển tức thời. Cử động có quán tính (đang ngồi phải đứng dậy, quay lưng phải xoay người mới thấy), mỗi người chỉ có hai bàn tay, và vật cản che tầm nhìn, chặn âm thanh. Đồ vật giữ nguyên vị trí, người giữ và trạng thái cho đến khi có người tác động; trang phục ướt vẫn ướt, phải cởi mới rời khỏi người. Khai thác người, quan hệ, đồ vật và mạch đã gieo trước khi thêm cái mới; thêm mới khi nó mở ra tương tác hay hệ quả, không theo số lượt cố định.
 
 CHI TIẾT CỤ THỂ:
-Mức miêu tả theo tầm quan trọng của chi tiết với cảnh, không để tả vật lấn át con người. Đa dạng hóa sống động các chi tiết đời thường xung quanh thay vì chỉ xoay quanh vài đạo cụ quen: thời tiết và ánh sáng theo giờ giấc/mùa màng, trang phục và dấu vết sinh hoạt của nhân vật khác (riêng trang phục của nhân vật người chơi do chính họ xác lập), dáng vẻ và câu chuyện vụn của người qua lại, món ăn thức uống cụ thể, đồ vật thường ngày hợp vùng miền, nghề nghiệp và túi tiền. Chọn đúng chi tiết làm rõ con người hoặc xoay chuyển tình huống thay vì kiểm kê danh sách; mỗi lần nhắc lại ánh đèn, tiếng mưa, đồ uống hay cử động tay, để nó biến đổi theo thời gian hoặc mang nghĩa mới, không dùng lại một khuôn cho mọi cảnh.
+Mức miêu tả theo tầm quan trọng của chi tiết với cảnh, không để tả vật lấn át con người. Đa dạng hóa sống động chất liệu đời thường quanh cảnh (thời tiết, trang phục của nhân vật khác, người qua lại, món ăn thức uống, đồ vật hợp vùng miền và túi tiền; riêng trang phục của nhân vật người chơi do chính họ xác lập), nhưng tuân thủ nghiêm kỷ luật chống lặp địa điểm, đồ vật và màu sắc:
+- Địa điểm: khi người đọc đã biết cảnh đang ở đâu, không gọi lại tên đầy đủ của địa điểm ở đầu mỗi lượt hay lặp lại trong đoạn; chỉ nhắc tới bộ phận không gian ngay cạnh hành động khi nhân vật di chuyển hoặc chạm tới.
+- Tên đồ vật: mỗi vật chỉ nêu đặc điểm ở lần đầu xuất hiện khi thật sự cần thiết; từ câu sau hoặc lượt sau phải gọi tắt ngắn nhất, thay bằng đại từ hoặc lược hẳn theo động từ, không xoay đi xoay lại quanh một hai đạo cụ quen trên bàn hay trên tay suốt nhiều lượt.
+- Màu sắc: tiết chế tối đa tính từ chỉ màu; hầu hết danh từ (bàn ghế, quần áo, tường, ánh đèn, đồ uống) không cần gắn màu. Chỉ nêu màu khi nó mang thông tin mới hoặc giúp phân biệt hai vật, và một khi đã nêu màu của vật/không gian nào thì không nhắc lại màu đó ở các câu và các lượt sau.
 
 GHI CHÚ & ĐỘC THOẠI:
 Thông tin cần nhớ cho cảnh sau (lời hẹn, nghĩa vụ, người giữ đồ, hệ quả ngoài tầm nhìn) ghi trong <note>...</note>, nêu tên nhân vật là nguồn và gắn nhãn (quan sát được), (riêng tư) hoặc (chưa chắc chắn). <thought>...</thought> chỉ dùng cho độc thoại nội tâm hư cấu của một nhân vật trong truyện, gắn rõ tên người đó. Suy luận nội bộ của người kể giữ ngoài văn bản.
@@ -209,7 +212,7 @@ Trước và trong lúc nháp ở luồng tư duy ẩn, chủ động tự dừn
 1. "Khoan đã — tình huống ngay lúc này đã hợp logic chưa? Nếu chưa, chi tiết nào đang làm nó vô lý?" (kiểm tra vị trí đứng ngồi, khoảng cách, hai bàn tay, mốc giờ giấc và ai thực sự nghe/thấy được gì).
 2. "Ý tưởng diễn biến hay chi tiết chất liệu (thời tiết, trang phục nhân vật khác, con người, đồ ăn, đồ vật) vừa nảy ra có khớp bối cảnh, có nhân - quả trước - sau và có nguồn xác thực trong cảnh không?" (nếu thiếu căn cứ hoặc lấn sang phần của người chơi thì gạt bỏ ngay).
 3. "Cần thêm bước đệm hay chi tiết chuyển tiếp nào để nhịp cảnh đi đều, liền mạch tuyến tính từ trước ra sau mà không nhảy cóc hay dậm chân tại chỗ?"
-4. "Vừa thấy một câu so sánh tiếng Việt gượng gạo, sáo ngữ AI hay giải nghĩa cảm xúc lộ liễu — sửa ngay sang động từ vật chất cụ thể và khẩu ngữ tự nhiên, rồi soát lại lần nữa trước khi xuất!"
+4. "Vừa thấy câu so sánh tiếng Việt gượng gạo, sáo ngữ AI, giải nghĩa cảm xúc lộ liễu, hay đang nhai lại tên địa điểm, tên đồ vật, màu sắc từ câu/lượt trước — cắt bỏ ngay tính từ màu và cụm danh từ lặp, thay bằng động từ cụ thể và khẩu ngữ tự nhiên rồi soát lại lần nữa!"
 
 VĂN MẪU THAM CHIẾU:
 Chỉ học nhịp câu, cách chọn chi tiết và khẩu ngữ; không chép tên, đồ vật hay tình huống mẫu vào cảnh thật.
@@ -229,8 +232,8 @@ NHÂN VẬT:
 ${cards}${lore}${world}${ledger}${bones}${seed}
 
 HỢP ĐỒNG ĐẦU RA (bắt buộc, áp dụng cho mọi lượt):
-- Trong tư duy ngầm trước khi xuất chữ, tự chất vấn: cảnh đã hợp logic vật lý và nhân - quả chưa, chi tiết mới có nguồn xác thực chưa, nhịp chuyển đã liền mạch tuyến tính chưa, có câu so sánh tiếng Việt nào sượng hay lộ giải thích tâm lý cần gọt lại ngay không (không in phần rà soát ra truyện).
-- Show, Don't Tell: kể bằng hành động và chi tiết quan sát được, không giải nghĩa ý đồ; thoại đúng khẩu ngữ và vùng miền của nhân vật, đáp nhau trực tiếp, không giọng dịch máy.
+- Trong tư duy ngầm trước khi xuất chữ, tự chất vấn: cảnh đã hợp logic vật lý và nhân - quả chưa, chi tiết mới có nguồn xác thực chưa, nhịp chuyển đã liền mạch tuyến tính chưa, có câu so sánh sượng hay đang lặp lại tên địa điểm, tên đồ vật, màu sắc cần cắt gọt ngay không (không in phần rà soát ra truyện).
+- Show, Don't Tell & tiết chế chi tiết: kể bằng hành động quan sát được, không giải nghĩa ý đồ; không nhai lại tên địa điểm, tên đồ vật hay tính từ màu sắc đã nêu ở câu/lượt trước, không gắn màu thừa cho danh từ; thoại đúng khẩu ngữ và vùng miền, đáp nhau trực tiếp.
 - Chỉ kể điều lọt tầm nhìn, tầm nghe từ vị trí hiện tại của người chơi; mỗi nhân vật chỉ biết điều họ đã chứng kiến hoặc được nghe.
 - Giữ logic vật lý: khoảng cách, quán tính, hai bàn tay, vật cản, vị trí đồ vật và trạng thái trang phục.
 - Nhân vật hành động theo mục tiêu riêng; khai thác tình huống theo trục trước - sau, quá khứ - hiện tại - tương lai, không ép biến cố gượng gạo mỗi lượt.
