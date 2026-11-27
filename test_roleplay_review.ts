@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { buildMasterSystemInstruction, splitOutputContract } from './systemPromptCore.js';
 import { compactChatHistory, sanitizeAlternatingTurns } from './src/promptEngine.js';
 import { resolveRoleplayMode, isRoleplayRequest } from './roleplayContext.js';
+import { SONIZE_SECTION } from './src/sonizePrompt.js';
+import { FAITH_MODE_SECTION } from './src/faithModePrompt.js';
+import { BANNED_WORDS_SECTION } from './src/rulePatches.js';
+import { findStyleTics } from './src/sentenceRepair.js';
+import { findMetaNarration } from './src/playerAgencyGuard.js';
+import { needsForwardNudge } from './src/passiveEnding.js';
 
 const totalLen = (msgs: Array<{ role: string; content: string }>) => msgs.reduce((n, m) => n + m.content.length, 0);
 
@@ -294,3 +300,20 @@ console.log('Roleplay prompt and context tests passed.');
 
 assert.ok(prompt.includes('Giữ câu hỏi lựa chọn khi người nghe thực sự có hai phương án'));
 assert.ok(prompt.includes('lựa chọn giả và câu kết giải nghĩa điều cảnh vừa cho thấy'));
+assert.ok(prompt.includes('không... không... mà...'), 'must prohibit the classic AI contrast trope');
+assert.ok(prompt.includes('giải thích tâm lý lộ liễu'), 'must forbid explicit psychology explanations in dialogue');
+assert.ok(prompt.includes('VĂN MẪU THAM CHIẾU'), 'must include few-shot literary & dialogue examples');
+assert.ok(prompt.includes('Mẫu tả cảnh & hành động'), 'must include descriptive few-shot example');
+assert.ok(prompt.includes('Mẫu đối thoại khẩu ngữ'), 'must include natural dialogue few-shot example');
+assert.ok(prompt.includes('tiểu từ tình thái'), 'must guide natural Vietnamese speech particles');
+
+// Few-shot samples in prompt & presets must themselves pass Dayo's deterministic prose guards.
+const fewShotMatch = prompt.match(/VĂN MẪU THAM CHIẾU[\s\S]*?(?=\n\nNGƯỜI CHƠI:)/);
+assert.ok(fewShotMatch && fewShotMatch[0].length > 100, 'few-shot block must be present before NGƯỜI CHƠI');
+assert.equal(findStyleTics(fewShotMatch[0]).length, 0, 'few-shot prose must have zero style tics');
+assert.equal(findMetaNarration(fewShotMatch[0]).length, 0, 'few-shot prose must have zero meta-narration');
+assert.equal(needsForwardNudge(fewShotMatch[0]), false, 'few-shot prose must not end passively');
+
+assert.ok(!SONIZE_SECTION.includes('khô khốc'), 'Sonize sample must not contradict banned-words list');
+assert.ok(FAITH_MODE_SECTION.includes('NHỊP MẪU FAITH'), 'Faith mode must include formatting & cadence sample');
+assert.ok(BANNED_WORDS_SECTION.includes('không... không... mà...'), 'Banned-words patch must catch AI contrast clichés');

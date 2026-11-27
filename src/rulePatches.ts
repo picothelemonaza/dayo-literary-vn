@@ -18,9 +18,11 @@ Trước khi viết, tự soát ngầm (không in ra): cảnh này đang kể v�
 Luật soát này KHÔNG áp cho biến số ngẫu nhiên và biến cố bất ngờ do thế giới tự gieo (người thứ ba, tin nhắn, sự cố, manh mối mới); nó chỉ chặn drama do người kể tự bịa ra để làm cảnh căng.`;
 
 /** Danh sách từ rác cụ thể — Dayo mới chỉ cấm chung chung, chưa có danh sách. */
-export const BANNED_WORDS_SECTION = `TỪ NGỮ CẤM (văn mẫu rập khuôn; cấm cả trong lời kể lẫn lời thoại):
-"khô khốc", "đặc quánh", "giăng lưới", "vỏ bọc", "lớp mặt nạ", "lớp vỏ bọc nứt toác", "vỡ vụn", "nhớp nháp", "ngai ngái", "nứt toác", "cồng kềnh", "chiếm hữu", "con mồi", "thế san", "cái lồng bằng thịt", "gông cùm", "giẻ rách", "hộp sắt", "tổng tài", "nhà họ ___".
-Thay bằng từ thuần Việt và cụ thể: tả đúng thứ nhìn thấy, nghe thấy, chạm thấy, thay vì so sánh hoa mỹ.`;
+export const BANNED_WORDS_SECTION = `TỪ NGỮ CẤM (văn mẫu rập khuôn & dịch máy; cấm cả trong lời kể lẫn lời thoại):
+- Từ sáo rỗng: "khô khốc", "đặc quánh", "giăng lưới", "vỏ bọc", "lớp mặt nạ", "lớp vỏ bọc nứt toác", "vỡ vụn", "nhớp nháp", "ngai ngái", "nứt toác", "cồng kềnh", "chiếm hữu", "con mồi", "thế san", "cái lồng bằng thịt", "gông cùm", "giẻ rách", "hộp sắt", "tổng tài", "nhà họ ___".
+- Cấu trúc AI & văn dịch máy: "không... không... mà...", "không chỉ... mà còn...", "dường như...", "có một thoáng...", "một cảm giác khó tả...", "phá vỡ sự im lặng", "nụ cười không chạm đáy mắt", "đôi mắt tìm thấy...", "mặt không biến sắc", "ánh mắt thâm sâu", "khẽ nhếch môi".
+- Trạng từ đệm lạm dụng: hạn chế tối đa việc rải dày "khẽ", "nhẹ nhàng", "lặng lẽ", "bất giác", "vô thức", "chầm chậm" ở đầu hoặc giữa các câu liên tiếp.
+Thay bằng tiếng Việt chuẩn mực, giàu hình ảnh cụ thể: tả đúng thứ nhìn thấy, nghe thấy, chạm thấy, dùng động từ dứt khoát thay cho so sánh hoa mỹ.`;
 
 /** Liên tục sinh hoạt đời thường — nhóm lỗi Dayo chưa nêu ví dụ. */
 export const CONTINUITY_SECTION = `LIÊN TỤC SINH HOẠT (lỗi hay gặp, không được lặp):

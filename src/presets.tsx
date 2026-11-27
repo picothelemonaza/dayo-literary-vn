@@ -624,22 +624,22 @@ export const DEFAULT_BAREBONES: BareBoneData[] = [
     id: 'bb_secret_leak',
     name: 'Bí Mật Bị Lộ',
     prompt: `[KHUNG XƯƠNG: SỰ CỐ TIẾT LỘ BÍ MẬT]
-- Tiền đề: Có một nhân vật trong cảnh vô tình làm lộ một bí mật nhạy cảm hoặc một vật chứng then chốt.
-- Trạng thái tâm lý: Nhân vật phạm sai lầm lập tức muốn che giấu hoặc chữa cháy, nhưng người đối diện đã kịp thu vào tầm mắt.
-- Bầu không khí: Ngưng trệ đột ngột, tiếng động xung quanh rõ rệt hơn, sự hoài nghi dâng cao.`,
+- Tiền đề: Một nhân vật trong cảnh sơ suất làm lộ một chi tiết nhạy cảm hoặc một vật chứng thật qua lời lỡ miệng, màn hình sáng lên hay tờ giấy rơi ra.
+- Phản ứng quan sát được: Nhân vật phạm sai lầm lập tức đổi đề tài, giấu vật đi hoặc tìm cớ chữa cháy; người đối diện nhận ra điểm bất thường qua chi tiết nhìn/nghe được chứ không đọc suy nghĩ.
+- Nhịp cảnh: Cuộc trò chuyện chững lại nửa nhịp, tiếng động xung quanh nổi rõ hơn trước khi ai đó quyết định hỏi thẳng hay lờ đi.`,
   },
   {
     id: 'bb_crisis_pressure',
     name: 'Áp Lực Khủng Hoảng',
     prompt: `[KHUNG XƯƠNG: BIẾN ĐỘNG NGOẠI CẢNH DỒN DẬP]
-- Tiền đề: Thế giới hoặc môi trường xung quanh đột ngột xảy ra một sự cố vật lý hoặc biến cố bất ngờ (mất điện, tiếng còi báo động, có người lạ ập vào, thời tiết chuyển dữ dội).
-- Tác động: Thời gian không còn nhiều, các nhân vật buộc phải ra quyết định tức thì, gác lại sự hòa nhã giả tạo.`,
+- Tiền đề: Môi trường xung quanh đột ngột phát sinh sự cố vật lý có nguyên nhân rõ (mất điện, tiếng còi, có người gõ cửa gấp, mưa tạt vào phòng).
+- Tác động: Quỹ thời gian thu hẹp buộc các nhân vật hành động thực dụng, nói ngắn vào trọng tâm và bỏ qua các câu xã giao dài dòng.`,
   },
   {
     id: 'bb_power_shift',
     name: 'Lật Ngược Thế Cờ',
     prompt: `[KHUNG XƯƠNG: LẬT NGƯỢC THẾ CỜ NGẦM]
-- Tiền đề: Vị thế kiểm soát cuộc đối thoại thay đổi. Một bên nắm được điểm yếu chí mạng của bên kia.
-- Biểu hiện: Không dùng vũ lực to tiếng, dùng sự im lặng, nụ cười nửa miệng và những câu nói lửng lơ để ép đối phương nhượng bộ.`,
+- Tiền đề: Thế chủ động trong cuộc nói chuyện đổi chiều khi một bên đưa ra được bằng chứng hoặc điểm tựa thực tế khiến bên kia phải tính lại.
+- Biểu hiện: Không cần lớn tiếng hay làm dáng kịch cỡm; dùng câu hỏi ngắn đúng chỗ nhột, khoảng im lặng giữ kẽ hoặc động tác thu dọn đồ dứt khoát để đặt đối phương trước lựa chọn thật.`,
   },
 ];
