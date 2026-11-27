@@ -117,10 +117,10 @@ export function detectRepeatedMotifs(
 }
 
 const BANDS: Record<Exclude<ReturnType<typeof variationBand>, 'off'>, string> = {
-  low: 'Nhịp gần: bám mạch hiện tại, có thể khai thác chi tiết nhỏ đã có giá trị đối với cảnh.',
-  mid: 'Nhịp linh hoạt: nếu cảnh cần chuyển động, thử thay ai chủ động hoặc để đồ vật, quan hệ và cam kết cũ phát sinh hệ quả.',
-  high: 'Biên độ rộng: ưu tiên một biến chuyển khó đoán có nguyên nhân và dấu vết. Có thể để một cảnh yên diễn ra trọn nhịp.',
-  max: 'Biên độ tối đa: sẵn sàng đổi cách hiểu của người đọc khi dữ kiện có căn cứ. Giữ góc nhìn người chơi và cho chi tiết cũ trở lại với vai trò mới.',
+  low: 'Nhịp gần: bám sát mạch hiện tại, đào sâu hệ quả trước - sau của tình huống đang diễn ra và làm rõ một vài chi tiết đời thường sẵn có (trang phục của nhân vật khác, đồ vật trong cảnh, thời tiết, món ăn thức uống).',
+  mid: 'Nhịp linh hoạt: phát triển tình huống sang bước kế tiếp có nhân - quả (từ việc cũ nảy ra hệ quả mới hoặc gieo mầm cho lượt sau); làm mới không gian quanh cảnh bằng chi tiết cụ thể về thời tiết, con người xung quanh, trang phục của nhân vật khác hoặc đồ vật sinh hoạt.',
+  high: 'Biên độ rộng: khai thác một bước ngoặt hoặc tình huống mới khó đoán nhưng nối liền logic quá khứ - hiện tại - tương lai; đồng thời đổi mới rõ nét chất liệu môi trường (ánh sáng, thời tiết, món ăn, trang phục của nhân vật khác, người qua lại, đồ đạc) thay cho các mô-típ quen.',
+  max: 'Biên độ tối đa: tự sinh tình huống và phản ứng dây chuyền bất ngờ có căn cứ nhân - quả sâu xa, cho chi tiết hoặc sự việc ở quá khứ quay lại xoay chuyển tương lai; làm giàu toàn diện thế giới vật chất xung quanh (thời tiết, trang phục của nhân vật khác, con người, ẩm thực, đồ vật) mà vẫn giữ nguyên góc nhìn và quyền tự quyết của người chơi.',
 };
 
 export function buildVariationSection(percent: number, motifs: RepeatedMotifs): string {
