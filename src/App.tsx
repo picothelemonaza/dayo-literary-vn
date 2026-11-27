@@ -3578,10 +3578,14 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       );
       const promptChars = applyOpeningLine(sessionChars, currentSess?.openingLine);
 
+      let rejectedVariants: string[] = [];
       if (isRegeneratingExistingModelMsg && targetModelMsg) {
         const existingVariants: MessageVariant[] = Array.isArray(targetModelMsg.variants) && targetModelMsg.variants.length > 0
           ? targetModelMsg.variants
           : [{ text: targetModelMsg.content, emotion: targetModelMsg.emotion }];
+        rejectedVariants = existingVariants
+          .map((v) => String(v?.text || '').trim())
+          .filter(Boolean);
 
         const newVariant: MessageVariant = {
           text: '',
@@ -3623,6 +3627,25 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
         setMessages(liveList);
       }
 
+      const regenNonce = Date.now() + Math.floor(Math.random() * 1_000_000) + rejectedVariants.length * 7919;
+      let effectiveScenarioSeed = scenarioSeed;
+      let effectiveTransportHistory = transportHistory;
+      if (
+        transportHistory.length === 1 &&
+        transportHistory[0]?.role === 'user' &&
+        transportHistory[0].content.includes('[KHỞI TẠO TÌNH HUỐNG HỢP LOGIC') &&
+        transportHistory[0].content.includes('Tiền đề trước cảnh:') &&
+        transportHistory[0].content.includes('Hiện trường:') &&
+        transportHistory[0].content.includes('Vướng mắc mở:')
+      ) {
+        const freshScenario = buildLogicalScenarioStartMessage('', {
+          category: scenarioCategory,
+          characterName: activeCharacter?.name,
+        });
+        effectiveScenarioSeed = freshScenario.cleanSeed;
+        effectiveTransportHistory = [{ ...transportHistory[0], content: freshScenario.displayMessage }];
+      }
+
       try {
         response = await fetchRoleplayStream({
           directorEnabled,
@@ -3636,14 +3659,16 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
           currentWorld: requestWorld,
           roleplayMode,
           bareBones: currentSess?.bareBones || [],
-          scenarioStartSeed: scenarioSeed || undefined,
+          scenarioStartSeed: effectiveScenarioSeed || undefined,
           userPersona: {
             personaName: activeSessionPersona.name,
             personaBio: activeSessionPersona.bio,
           },
-          messages: transportHistory,
+          messages: effectiveTransportHistory,
           storyState: roleplayMode === 'roleplay' ? storyStateForRequest : undefined,
           promptPreset: roleplayMode === 'roleplay' ? getEffectiveRoleplayPreset(isPureRandom) : loadPromptPreset(),
+          regenNonce,
+          rejectedVariants,
           aiConfig: {
             ...effectiveAiConfig,
             provider: currentProvider,

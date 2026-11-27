@@ -276,14 +276,21 @@ export interface RolledLifeAspect {
   detail: string;
 }
 
+export interface RandomizerRegenOptions {
+  regenNonce?: number;
+  rejectedVariants?: ReadonlyArray<string>;
+}
+
 /**
  * Deterministically roll up to `count` enabled life aspects for the current turn,
- * deprioritizing aspects whose motif appeared in the most recent model replies.
+ * deprioritizing aspects whose motif appeared in the most recent model replies
+ * or in rejected variants during Regenerate.
  */
 export function pickLifeAspectsForTurn(
   messages: ReadonlyArray<{ role: string; content: string }> = [],
   disabledLifeAspects: ReadonlyArray<string> = [],
   count: number = 2,
+  regenOptions?: RandomizerRegenOptions,
 ): RolledLifeAspect[] {
   const disabled = new Set(disabledLifeAspects);
   const enabled = LIFE_ASPECT_MODULES.filter((mod) => !disabled.has(mod.id));
@@ -296,14 +303,34 @@ export function pickLifeAspectsForTurn(
     .filter(({ role }) => role === 'model' || role === 'assistant')
     .slice(-3)
     .map(({ content }) => content.replace(/<(thought|note|world|story_state)>[\s\S]*?<\/\1>/gi, ''));
+  const rejected = Array.isArray(regenOptions?.rejectedVariants)
+    ? regenOptions.rejectedVariants
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.replace(/<(thought|note|world|story_state)>[\s\S]*?<\/\1>/gi, ''))
+    : [];
 
-  const freshPool = enabled.filter(
+  let pool = enabled;
+  if (rejected.length > 0) {
+    const zeroRejected = enabled.filter(
+      (mod) => rejected.every((v) => !mod.antiRepeatPattern.test(v)),
+    );
+    if (zeroRejected.length >= Math.min(count, enabled.length)) {
+      pool = zeroRejected;
+    }
+  }
+  const freshPool = pool.filter(
     (mod) => recentReplies.filter((reply) => mod.antiRepeatPattern.test(reply)).length < 2,
   );
-  const pool = freshPool.length >= Math.min(count, enabled.length) ? freshPool : enabled;
+  if (freshPool.length >= Math.min(count, pool.length)) {
+    pool = freshPool;
+  }
 
+  const noncePart =
+    typeof regenOptions?.regenNonce === 'number' && Number.isFinite(regenOptions.regenNonce)
+      ? `:regen:${Math.trunc(regenOptions.regenNonce)}:${rejected.length}`
+      : '';
   const seedText =
-    `life:${recent.length}:` +
+    `life:${recent.length}${noncePart}:` +
     recent.map(({ role, content }) => `${role}:${content.slice(-240)}`).join('|');
   const baseHash = fnv1aHash(seedText);
 
@@ -331,23 +358,39 @@ export function pickLifeAspectsForTurn(
 export function buildSceneOpportunity(
   messages: ReadonlyArray<{ role: string; content: string }> = [],
   overrides: Record<string, number> = {},
+  regenOptions?: RandomizerRegenOptions,
 ): string {
   const recent = Array.isArray(messages)
     ? messages.slice(-12).filter((message) => message && typeof message.content === 'string')
     : [];
-  const seedText = recent.map(({ role, content }) => role + content.slice(-600)).join('\n');
+  const hasNonce =
+    typeof regenOptions?.regenNonce === 'number' && Number.isFinite(regenOptions.regenNonce);
+  const rejected = Array.isArray(regenOptions?.rejectedVariants)
+    ? regenOptions.rejectedVariants
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.replace(/<(thought|note|world|story_state)>[\s\S]*?<\/\1>/gi, ''))
+    : [];
+  const nonceSuffix = hasNonce ? `\n[regen:${Math.trunc(regenOptions!.regenNonce!)}:${rejected.length}]` : '';
+  const seedText = recent.map(({ role, content }) => role + content.slice(-600)).join('\n') + nonceSuffix;
   let seed = 2166136261;
   for (const character of seedText) seed = Math.imul(seed ^ character.charCodeAt(0), 16777619);
   const roll = seed >>> 0;
-  if (roll % 4 === 0) return '';
+  if (!hasNonce && roll % 4 === 0) return '';
   const replies = recent
     .filter(({ role }) => role === 'model' || role === 'assistant')
     .slice(-4)
     .map(({ content }) => content.replace(/<(thought|note|world|story_state)>[\s\S]*?<\/\1>/gi, ''));
-  const available = SCENE_CUES.filter(
+  let available = SCENE_CUES.filter(
     ([, , pattern]) =>
       !pattern || replies.filter((reply) => new RegExp(pattern, 'iu').test(reply)).length < 2,
   );
+  if (rejected.length > 0) {
+    const notInRejected = available.filter(
+      ([, , pattern]) =>
+        !pattern || rejected.every((v) => !new RegExp(pattern, 'iu').test(v)),
+    );
+    if (notInRejected.length > 0) available = notInRejected;
+  }
   const weighted = available.map(([key, label]) => ({
     label,
     weight:
@@ -385,14 +428,29 @@ export function applyRandomizerPrompt<
 >(
   prompt: string,
   preset: T,
-  options: { contractMarker: string; messages?: ReadonlyArray<{ role: string; content: string }> },
+  options: {
+    contractMarker: string;
+    messages?: ReadonlyArray<{ role: string; content: string }>;
+    regenNonce?: number;
+    rejectedVariants?: ReadonlyArray<string>;
+  },
 ): string {
   if (!preset || preset.randomizer !== true) return prompt;
   const text = String(prompt || '');
   const at = text.lastIndexOf(options.contractMarker);
   if (at === -1) return text;
-  const cue = buildSceneOpportunity(options.messages, preset.randomRanges);
-  const aspects = pickLifeAspectsForTurn(options.messages, preset.disabledLifeAspects, 2);
+  const regenOptions =
+    options.regenNonce !== undefined || (options.rejectedVariants && options.rejectedVariants.length > 0)
+      ? { regenNonce: options.regenNonce, rejectedVariants: options.rejectedVariants }
+      : undefined;
+  const cue = buildSceneOpportunity(options.messages, preset.randomRanges, regenOptions);
+  const aspectCount = options.regenNonce !== undefined ? 3 : 2;
+  const aspects = pickLifeAspectsForTurn(
+    options.messages,
+    preset.disabledLifeAspects,
+    aspectCount,
+    regenOptions,
+  );
   if (!cue && aspects.length === 0) return text;
 
   const lines: string[] = [

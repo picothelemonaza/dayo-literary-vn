@@ -86,3 +86,22 @@ for (const mod of LIFE_ASPECT_MODULES) {
     assert.ok(!v.includes('CẤM'), `life aspect variant must not contain CẤM: ${mod.id}`);
   }
 }
+
+// 8. Regenerate re-rolls scene opportunity & 3 fresh life aspects, avoiding rejected variants.
+const skippedTurn = histories[outputs.findIndex((o) => o === '')];
+const regenCue = buildSceneOpportunity(skippedTurn, {}, { regenNonce: 42, rejectedVariants: [] });
+assert.ok(regenCue.length > 0, 'regenerate should never silently skip rolling an event');
+const regenAspects1 = pickLifeAspectsForTurn(skippedTurn, [], 3, {
+  regenNonce: 101,
+  rejectedVariants: ['Ngoài cửa mưa tạt gió lùa lạnh buốt, áo khoác ướt sũng.'],
+});
+const regenAspects2 = pickLifeAspectsForTurn(skippedTurn, [], 3, {
+  regenNonce: 20202,
+  rejectedVariants: ['Ngoài cửa mưa tạt gió lùa lạnh buốt, áo khoác ướt sũng.'],
+});
+assert.equal(regenAspects1.length, 3);
+assert.equal(regenAspects2.length, 3);
+assert.notEqual(
+  regenAspects1.map((a) => `${a.id}:${a.detail}`).join('|'),
+  regenAspects2.map((a) => `${a.id}:${a.detail}`).join('|'),
+);

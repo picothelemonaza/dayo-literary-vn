@@ -8,6 +8,7 @@ import { buildMasterSystemInstruction, compactBudgetWithReminder, splitOutputCon
 import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, loadPromptPreset, sanitizePreset, type PromptPreset } from './promptPreset.js';
 import { applyVariationPrompt } from './variation.js';
 import { applyRandomizerPrompt } from './randomizer.js';
+import { applyRegenerateDivergencePrompt } from './regenerateDivergence.js';
 import { applyPronounContinuityPrompt } from './pronounContinuity.js';
 import { mergeStoryStates } from './storyLedger.js';
 import { isRoleplayRequest } from '../roleplayContext.js';
@@ -39,6 +40,10 @@ export interface RoleplayChatRequest {  directorEnabled?: boolean;
   messages: Array<{ role: string; content: string }>;
   /** Preset người dùng; nếu có thì thắng localStorage (dùng khi đi qua proxy hoặc test). */
   promptPreset?: PromptPreset;
+  /** Nonce tăng/ngẫu nhiên mỗi lần Regenerate để quay lại event, bối cảnh và tương tác mới. */
+  regenNonce?: number;
+  /** Nội dung các phương án cũ bị từ chối khi Regenerate, dùng để tránh lặp lại chi tiết cũ. */
+  rejectedVariants?: string[];
   aiConfig: {
     provider?: string;
     model?: string;
@@ -235,6 +240,8 @@ async function executeDirectOpenAiFetch(
     preConfigMode = 'chat_rp',
     pureRandom = false,
     loreInjections,
+    regenNonce,
+    rejectedVariants,
   } = req;
 
   const hasSpecifiedCharacters =
@@ -257,6 +264,16 @@ async function executeDirectOpenAiFetch(
     temperature = Math.max(temperature, 1.15);
     topP = 0.98;
     topK = 80;
+  }
+  const cleanRejectedVariants = Array.isArray(rejectedVariants)
+    ? rejectedVariants.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(-4)
+    : [];
+  const isRegenerateTurn =
+    !isFreeChat && (typeof regenNonce === 'number' || cleanRejectedVariants.length > 0);
+  if (isRegenerateTurn && temperature > 0) {
+    temperature = Math.min(1.18, temperature + 0.08);
+    topP = Math.min(0.98, Math.max(topP, 0.94));
+    topK = Math.max(topK, 60);
   }
   const responseStyle = aiConfig?.responseStyle || 'novel';
   const rawMaxTokens = typeof aiConfig?.maxTokens === 'number' && aiConfig.maxTokens >= 128 ? aiConfig.maxTokens : 64000;
@@ -281,19 +298,40 @@ async function executeDirectOpenAiFetch(
 
   // Preset người dùng: bật/tắt mục và chèn chỉ thị riêng (đặt ngay trước hợp đồng đầu ra).
   const promptPreset = req.promptPreset ? sanitizePreset(req.promptPreset) : loadPromptPreset();
+  const effectiveRandomizerPreset = isRegenerateTurn && promptPreset.randomizer !== false
+    ? { ...promptPreset, randomizer: true }
+    : promptPreset;
+  const variationMessages = cleanRejectedVariants.length > 0
+    ? [...messages, ...cleanRejectedVariants.map((content) => ({ role: 'assistant', content }))]
+    : messages;
+  const latestUserMsg = [...messages].reverse().find((m) => m && m.role === 'user')?.content || '';
   const baseEffectiveInstruction = applyRandomizerPrompt(
     applyVariationPrompt(
       applyPromptPreset(systemInstruction, promptPreset),
       promptPreset,
-      messages,
+      variationMessages,
       { contractMarker: CONTRACT_MARKER, characterNames: charList.map((c) => c.name) }
     ),
-    promptPreset,
-    { contractMarker: CONTRACT_MARKER, messages }
+    effectiveRandomizerPreset,
+    {
+      contractMarker: CONTRACT_MARKER,
+      messages,
+      regenNonce: typeof regenNonce === 'number' ? regenNonce : undefined,
+      rejectedVariants: cleanRejectedVariants,
+    }
   );
-  const effectiveSystemInstruction = isFreeChat
+  const divergedInstruction = isFreeChat
     ? baseEffectiveInstruction
-    : applyPronounContinuityPrompt(baseEffectiveInstruction, {
+    : applyRegenerateDivergencePrompt(baseEffectiveInstruction, {
+        contractMarker: CONTRACT_MARKER,
+        regenNonce: typeof regenNonce === 'number' ? regenNonce : undefined,
+        rejectedVariants: cleanRejectedVariants,
+        latestUserMessage: latestUserMsg,
+        characterNames: charList.map((c) => c.name),
+      });
+  const effectiveSystemInstruction = isFreeChat
+    ? divergedInstruction
+    : applyPronounContinuityPrompt(divergedInstruction, {
         contractMarker: CONTRACT_MARKER,
         messages,
         charList,

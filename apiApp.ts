@@ -5,6 +5,7 @@ import { buildMasterSystemInstruction, compactBudgetWithReminder, splitOutputCon
 import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, sanitizePreset } from './src/promptPreset.js';
 import { applyVariationPrompt } from './src/variation.js';
 import { applyRandomizerPrompt } from './src/randomizer.js';
+import { applyRegenerateDivergencePrompt } from './src/regenerateDivergence.js';
 import { applyPronounContinuityPrompt } from './src/pronounContinuity.js';
 import { mergeStoryStates } from './src/storyLedger.js';
 import { buildStopSequences } from './src/stopSequences.js';
@@ -852,6 +853,8 @@ app.use(express.json({ limit: '10mb' }));
         pureRandom = false,
         roleplayMode,
         loreInjections,
+        regenNonce,
+        rejectedVariants,
       } = req.body;
       const isStreaming = stream !== false;
       const wantsPreview = req.body?.preview === true;
@@ -951,6 +954,16 @@ app.use(express.json({ limit: '10mb' }));
         topP = 0.98;
         topK = 80;
       }
+      const cleanRejectedVariants = Array.isArray(rejectedVariants)
+        ? rejectedVariants.filter((v: unknown): v is string => typeof v === 'string' && v.trim().length > 0).slice(-4)
+        : [];
+      const isRegenerateTurn =
+        !isFreeChat && (typeof regenNonce === 'number' || cleanRejectedVariants.length > 0);
+      if (isRegenerateTurn && temperature > 0) {
+        temperature = Math.min(1.18, temperature + 0.08);
+        topP = Math.min(0.98, Math.max(topP, 0.94));
+        topK = Math.max(topK, 60);
+      }
       const responseStyle = aiConfig?.responseStyle || 'novel';
       const rawMaxTokens = typeof aiConfig?.maxTokens === 'number' && aiConfig.maxTokens >= 128 ? aiConfig.maxTokens : 64000;
       const baseMaxTokens = rawMaxTokens;
@@ -975,19 +988,40 @@ app.use(express.json({ limit: '10mb' }));
       // Preset do client gửi lên (proxy không đọc được localStorage). Lọc lại ở server:
       // chỉ mục nằm trong allowlist mới tắt được, chỉ thị riêng cắt ở 2.000 ký tự.
       const promptPreset = sanitizePreset((req.body as any)?.promptPreset);
+      const effectiveRandomizerPreset = isRegenerateTurn && promptPreset.randomizer !== false
+        ? { ...promptPreset, randomizer: true }
+        : promptPreset;
+      const variationMessages = cleanRejectedVariants.length > 0
+        ? [...messages, ...cleanRejectedVariants.map((content: string) => ({ role: 'assistant', content }))]
+        : messages;
+      const latestUserMsg = [...messages].reverse().find((m: any) => m && m.role === 'user')?.content || '';
       const baseEffectiveInstruction = applyRandomizerPrompt(
         applyVariationPrompt(
           applyPromptPreset(systemInstruction, promptPreset),
           promptPreset,
-          messages,
+          variationMessages,
           { contractMarker: CONTRACT_MARKER, characterNames: charList.map((c) => c.name) }
         ),
-        promptPreset,
-        { contractMarker: CONTRACT_MARKER, messages }
+        effectiveRandomizerPreset,
+        {
+          contractMarker: CONTRACT_MARKER,
+          messages,
+          regenNonce: typeof regenNonce === 'number' ? regenNonce : undefined,
+          rejectedVariants: cleanRejectedVariants,
+        }
       );
-      const effectiveSystemInstruction = isFreeChat
+      const divergedInstruction = isFreeChat
         ? baseEffectiveInstruction
-        : applyPronounContinuityPrompt(baseEffectiveInstruction, {
+        : applyRegenerateDivergencePrompt(baseEffectiveInstruction, {
+            contractMarker: CONTRACT_MARKER,
+            regenNonce: typeof regenNonce === 'number' ? regenNonce : undefined,
+            rejectedVariants: cleanRejectedVariants,
+            latestUserMessage: latestUserMsg,
+            characterNames: charList.map((c) => c.name),
+          });
+      const effectiveSystemInstruction = isFreeChat
+        ? divergedInstruction
+        : applyPronounContinuityPrompt(divergedInstruction, {
             contractMarker: CONTRACT_MARKER,
             messages,
             charList,

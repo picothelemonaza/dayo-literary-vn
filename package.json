@@ -12,7 +12,7 @@
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test firebaseAccountRoutes.test.ts src/accountService.test.ts src/accountStorage.test.ts firestore.rules.test.ts src/localDb.test.ts",
     "test:firebase": "firebase emulators:exec --config firebase.emulator.json --project demo-dayo-isolation --only auth,firestore \"node --import tsx --test firestore.emulator.test.ts firebase.integration.test.ts\"",
-    "test:roleplay": "node --import tsx --test promptRouting.test.ts src/storyMemory.test.ts src/storyLedger.test.ts test_roleplay_review.ts test_open_world_rules.ts test_barebone_logic.ts src/ledgerRepair.test.ts src/playerAgencyGuard.test.ts src/historySummary.test.ts src/storyDigest.test.ts src/promptPreset.test.ts src/worldInfo.test.ts src/stopSequences.test.ts src/sentenceRepair.test.ts src/thinkingConfig.test.ts src/knowledgeGuard.test.ts src/pointOfView.test.ts src/passiveEnding.test.ts src/variation.test.ts src/randomizer.test.ts src/literaryStage.test.ts src/scenarioGenerator.test.ts src/pronounContinuity.test.ts"
+    "test:roleplay": "node --import tsx --test promptRouting.test.ts src/storyMemory.test.ts src/storyLedger.test.ts test_roleplay_review.ts test_open_world_rules.ts test_barebone_logic.ts src/ledgerRepair.test.ts src/playerAgencyGuard.test.ts src/historySummary.test.ts src/storyDigest.test.ts src/promptPreset.test.ts src/worldInfo.test.ts src/stopSequences.test.ts src/sentenceRepair.test.ts src/thinkingConfig.test.ts src/knowledgeGuard.test.ts src/pointOfView.test.ts src/passiveEnding.test.ts src/variation.test.ts src/randomizer.test.ts src/literaryStage.test.ts src/scenarioGenerator.test.ts src/pronounContinuity.test.ts src/regenerateDivergence.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",
