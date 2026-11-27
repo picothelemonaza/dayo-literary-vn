@@ -92,8 +92,10 @@ for (const id of TOGGLEABLE_SECTIONS) {
 // Old prompt was ~31,000 chars (~50KB UTF-8) with a ~5,600-char 28-bullet output contract.
 // Rebuilt prompt must stay compact (< 16,000 chars) and output contract razor-sharp (< 1,600 chars).
 const { baseInstruction, outputContract } = splitOutputContract(prompt);
-assert.ok(prompt.length < 17000, `master prompt bloated again: ${prompt.length} chars`);
-assert.ok(outputContract.length > 400 && outputContract.length < 1900, `output contract should stay concise (${outputContract.length} chars)`);
+assert.ok(prompt.length < 18500, `master prompt bloated again: ${prompt.length} chars`);
+assert.ok(outputContract.length > 400 && outputContract.length < 2400, `output contract should stay concise (${outputContract.length} chars)`);
+assert.ok(prompt.includes('700–1.300+ từ'), 'standard mode must specify 700-1300+ word floor');
+assert.ok(prompt.includes('micro-excerpts'), 'few-shot block must clarify samples are micro-excerpts, not target length');
 assert.ok(baseInstruction.length > 4000, 'base instruction must carry the core layered rules');
 assert.ok(prompt.trimEnd().endsWith('và môi trường.'), 'output contract must end cleanly with anchor phrase');
 assert.ok(prompt.lastIndexOf('<story_state>') > prompt.lastIndexOf('NHÂN VẬT:'), 'ledger contract must come after cards');
@@ -127,6 +129,7 @@ const chapter = buildMasterSystemInstruction({
   preConfigMode: 'viet_chuong_dai',
 });
 assert.ok(chapter.includes('triển khai nhiều nhịp'));
+assert.ok(chapter.includes('1.500–3.000+ từ'));
 assert.ok(chapter.includes('giữ giọng riêng'));
 assert.ok(chapter.includes('quyết định tiếp theo thuộc về người chơi'));
 assert.ok(chapter.includes('Cảnh nhỏ có thể ngắn'));

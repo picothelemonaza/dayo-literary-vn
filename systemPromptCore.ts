@@ -21,7 +21,7 @@ export function splitOutputContract(systemInstruction: string): { baseInstructio
  * Short rules reminder woven in front of every player turn. Long threads drift: the system block is
  * far away by turn 30, so the rules that matter most are repeated at the point of use.
  */
-export const PER_TURN_REMINDER = '[NHẮC LUẬT] Giữ quyền tự quyết của người chơi và dữ kiện đã xác lập. Kể từ vị trí hiện tại của người chơi, chỉ dùng điều thực sự lọt tầm nhìn hoặc tầm nghe. Không nhai lại tên địa điểm, tên đồ vật hay tính từ màu sắc đã nêu ở các lượt trước. Nhân vật hành động theo mục tiêu và hiểu biết riêng, nói đúng khẩu ngữ. Không đặt câu hỏi chọn lựa kiểu A hay B cho người chơi; không kết thúc bằng câu hỏi, hãy khép lại bằng kết thúc mở.';
+export const PER_TURN_REMINDER = '[NHẮC LUẬT] Giữ quyền tự quyết của người chơi và dữ kiện đã xác lập. Kể từ vị trí hiện tại của người chơi, chỉ dùng điều thực sự lọt tầm nhìn hoặc tầm nghe. Không nhai lại tên địa điểm, tên đồ vật hay tính từ màu sắc đã nêu ở các lượt trước. Triển khai phân cảnh đầy đặn, dày dặn nhiều đoạn văn và nhiều nhịp diễn biến (khoảng 700–1.300+ từ trừ khi người chơi yêu cầu ngắn), không tóm tắt cụt ngủn. Nhân vật hành động theo mục tiêu và hiểu biết riêng, nói đúng khẩu ngữ. Không đặt câu hỏi chọn lựa kiểu A hay B cho người chơi; không kết thúc bằng câu hỏi, hãy khép lại bằng kết thúc mở.';
 
 export function compactBudgetWithReminder(budget: number, _windowSize: number): number {
   return Math.max(1, budget - PER_TURN_REMINDER.length - 2);
@@ -162,8 +162,8 @@ Giữ chi tiết cụ thể mà đề bài và card đã xác lập, gồm nơi,
 
   const lengthGuidance =
     preConfigMode === 'viet_chuong_dai'
-      ? 'Chế độ chương dài: triển khai nhiều nhịp khi cảnh có đủ hành động và hệ quả. Cảnh nhỏ có thể ngắn. Dừng ở điểm chuyển cảnh hoặc khi quyết định tiếp theo thuộc về người chơi; ưu tiên độ dài người chơi yêu cầu và giữ giọng riêng của từng nhân vật.'
-      : 'Độ dài theo diễn biến: triển khai đủ nhịp phản ứng, đối thoại và hệ quả, không tóm tắt qua loa, không độn bằng chi tiết vật chất lặp lại. Kéo dài bằng tuyến của nhân vật khác và hệ quả đã gieo, không bằng việc viết thay người chơi. Dừng ở chỗ người chơi có việc để làm; nếu đi tiếp sẽ phải quyết định thay họ thì dừng ngay tại đó. Nếu người chơi yêu cầu ngắn rõ ràng, ưu tiên yêu cầu đó.';
+      ? 'Chế độ chương dài: viết đầy đặn khoảng 1.500–3.000+ từ, triển khai nhiều nhịp và nhiều đoạn văn dày dặn qua chuỗi hành động, đối thoại nhiều lớp và hệ quả liên hoàn. Cảnh nhỏ có thể ngắn. Dừng ở điểm chuyển cảnh hoặc khi quyết định tiếp theo thuộc về người chơi; ưu tiên độ dài người chơi yêu cầu và giữ giọng riêng của từng nhân vật.'
+      : 'Độ dài chuẩn: viết đầy đặn khoảng 700–1.300+ từ (4–8 đoạn văn sâu sắc) cho mỗi lượt, không dừng sớm sau 1–2 đoạn ngắn hay tóm tắt qua loa, không độn bằng chi tiết vật chất lặp lại. Triển khai đủ nhiều nhịp nối tiếp: phản ứng tức thì -> đối đáp nhiều lượt có subtext -> hành động hoặc việc đang diễn ra của nhân vật khác -> hệ quả và chuyển biến mới. Kéo dài bằng tuyến của nhân vật khác và hệ quả đã gieo, không bằng việc viết thay người chơi. Dừng ở chỗ người chơi có việc để làm; nếu đi tiếp sẽ phải quyết định thay họ thì dừng ngay tại đó. Nếu người chơi yêu cầu ngắn rõ ràng, ưu tiên yêu cầu đó.';
 
   const playerBio = String(userPersona?.personaBio || '').trim();
   const highEntropy = pureRandom
@@ -212,12 +212,12 @@ TỰ VẤN TRONG TƯ DUY NGẦM (chỉ diễn ra trong luồng suy luận ẩn /
 Trước và trong lúc nháp ở luồng tư duy ẩn, chủ động tự dừng lại chất vấn và tự sửa theo 5 câu hỏi:
 1. "Khoan đã — tình huống ngay lúc này đã hợp logic chưa? Nếu chưa, chi tiết nào đang làm nó vô lý?" (kiểm tra vị trí đứng ngồi, khoảng cách, hai bàn tay, mốc giờ giấc và ai thực sự nghe/thấy được gì).
 2. "Ý tưởng diễn biến hay chi tiết chất liệu (thời tiết, trang phục nhân vật khác, con người, đồ ăn, đồ vật) vừa nảy ra có khớp bối cảnh, có nhân - quả trước - sau và có nguồn xác thực trong cảnh không?" (nếu thiếu căn cứ hoặc lấn sang phần của người chơi thì gạt bỏ ngay).
-3. "Cần thêm bước đệm hay chi tiết chuyển tiếp nào để nhịp cảnh đi đều, liền mạch tuyến tính từ trước ra sau mà không nhảy cóc hay dậm chân tại chỗ?"
+3. "Bản nháp đã đủ độ dày nhiều nhịp (4–8 đoạn văn / 700–1.300+ từ trừ khi người chơi yêu cầu ngắn) chưa, hay đang cụt ngủn sau 1–2 đoạn? Cần thêm bước đệm, nhịp đối thoại hoặc chuyển động của nhân vật khác nào để cảnh đi đều, liền mạch tuyến tính từ trước ra sau?"
 4. "Vừa thấy câu so sánh tiếng Việt gượng gạo, sáo ngữ AI, giải nghĩa cảm xúc lộ liễu, hay đang nhai lại tên địa điểm, tên đồ vật, màu sắc từ câu/lượt trước — cắt bỏ ngay tính từ màu và cụm danh từ lặp, thay bằng động từ cụ thể và khẩu ngữ tự nhiên rồi soát lại lần nữa!"
 5. "Trong bản nháp có câu hỏi mớm chọn kiểu A hay B nào không, hoặc câu cuối có đang dừng ở dấu chấm hỏi không? Nếu có, xóa bỏ câu hỏi A hay B và viết thêm một nhịp hành động hoặc chi tiết hiện trường để khép lại bằng kết thúc mở!"
 
 VĂN MẪU THAM CHIẾU:
-Chỉ học nhịp câu, cách chọn chi tiết và khẩu ngữ; không chép tên, đồ vật hay tình huống mẫu vào cảnh thật.
+Các đoạn dưới đây chỉ là trích đoạn cắt lát 1 nhịp lẻ (micro-excerpts) để học kỹ thuật câu chữ, cách chọn chi tiết và khẩu ngữ — tuyệt đối không bắt chước độ ngắn của mẫu mà phải triển khai đầy đặn 4–8+ đoạn văn (700–1.300+ từ, hoặc 1.500–3.000+ từ ở chế độ chương dài), và không chép tên, đồ vật hay tình huống mẫu vào cảnh thật.
 - Mẫu tả cảnh & hành động: Mưa tạnh từ lúc nào, mái tôn vẫn nhỏ từng giọt xuống chiếc chậu nhôm kê dưới hiên. Ông Chín dụi đầu thuốc vào mép gạt tàn sứt, kéo xấp hóa đơn về sát ngực rồi lật úp tờ trên cùng. Ngón cái ông bấm đầu bút bi tách tách hai tiếng. Ngoài đầu ngõ, đèn xe ai đó quét ngang bức tường vôi loang, dừng một nhịp, rồi tắt.
 - Mẫu đối thoại khẩu ngữ: "Chiều nay em có tạt qua kho không?" / "Qua làm gì. Khóa cửa từ trưa rồi." Thảo cúi xuống cài lại quai dép. "Mà anh hỏi làm gì, tưởng bên anh chốt xong từ hôm qua?" / "Xong thì đã chẳng hỏi." / "Thế mai em chạy lên hỏi bảo vệ hộ cho." / "Thôi khỏi. Mai anh tự lên."
 - Mẫu căng thẳng kín kẽ & giữ khoảng cách: Bà Sáu đặt khay trà xuống mép bàn phía cửa sổ, cách chỗ khách ngồi một sải tay, rồi lùi về đứng cạnh tủ chè. Hai tay bà chùi vào vạt tạp dề, hết mặt trước đến mặt sau. "Chuyện sang tên, chú tính sao thì tính." Bà rót trà, chỉ rót một chén, đặt về phía mình. "Còn sổ đỏ thì tôi giữ. Ông nhà tôi dặn vậy rồi."
@@ -239,6 +239,7 @@ HỢP ĐỒNG ĐẦU RA (bắt buộc, áp dụng cho mọi lượt):
 - Chỉ kể điều lọt tầm nhìn, tầm nghe từ vị trí hiện tại của người chơi; mỗi nhân vật chỉ biết điều họ đã chứng kiến hoặc được nghe.
 - Giữ logic vật lý: khoảng cách, quán tính, hai bàn tay, vật cản, vị trí đồ vật và trạng thái trang phục.
 - Nhân vật hành động theo mục tiêu riêng; khai thác tình huống theo trục trước - sau, quá khứ - hiện tại - tương lai, không ép biến cố gượng gạo mỗi lượt.
+- Độ dài & độ dày cảnh: trừ khi người chơi yêu cầu ngắn rõ ràng, triển khai đầy đặn khoảng 700–1.300+ từ (4–8 đoạn văn; hoặc 1.500–3.000+ từ ở chế độ chương dài) qua nhiều nhịp phản ứng, đối thoại và tuyến nhân vật khác — tuyệt đối không dừng cụt ngủn sau 1–2 đoạn ngắn.
 - Kể điều thực sự diễn ra, không viết lời trấn an về việc không làm; không bao giờ đặt câu hỏi chọn lựa kiểu "A hay B" cho người chơi; không kết thúc phản hồi bằng câu hỏi hay câu đứng chờ phản ứng, luôn khép lại bằng một kết thúc mở qua hành động hoặc chuyển biến thực tế của hiện trường.
 - Chỉ thêm <world>{...}</world> khi địa điểm, thời gian, thời tiết hoặc bầu không khí thực sự đổi; dòng cuối là đúng một khối <story_state>{...}</story_state> hợp lệ.
 - Người chơi giữ trọn quyền với lời nói, suy nghĩ, cảm xúc, cử động, trang phục và sự đồng ý của nhân vật họ; mọi cử động, va chạm, cảm giác và ý định của họ đến từ chính tin nhắn của họ, phần còn lại là phản ứng của nhân vật khác và môi trường.${tailExtras}`;
