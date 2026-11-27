@@ -132,7 +132,7 @@ import {
 } from './storyLedger';
 import { PromptPresetPanel } from './PromptPresetPanel';
 import { PromptPreview } from './PromptPreview';
-import { loadPromptPreset, type PromptPreset } from './promptPreset';
+import { loadPromptPreset, loadRoleplayPromptPreset, type PromptPreset } from './promptPreset';
 import {
   workspaceStorage as localStorage,
   persistWorkspaceMessages,
@@ -831,33 +831,8 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 }) {
   const { getItem: getLocalItem, setItem: setLocalItem } = localStorage;
 
-  const getEffectiveRoleplayPreset = (pureRandomMode: boolean): PromptPreset => {
-    const base = loadPromptPreset();
-    let hasExplicitVariation = false;
-    let hasExplicitRandomizer = false;
-    let hasExplicitBannedWords = false;
-    try {
-      const raw = getLocalItem('dayo_prompt_preset');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          hasExplicitVariation = parsed.variation !== undefined;
-          hasExplicitRandomizer = parsed.randomizer !== undefined;
-          hasExplicitBannedWords = parsed.bannedWords !== undefined;
-        }
-      }
-    } catch {}
-    const defaultVariation = pureRandomMode ? 100 : 65;
-    const effectiveVariation = hasExplicitVariation
-      ? (pureRandomMode ? Math.max(base.variation ?? 0, 85) : base.variation)
-      : defaultVariation;
-    return {
-      ...base,
-      variation: effectiveVariation,
-      randomizer: hasExplicitRandomizer ? base.randomizer : true,
-      bannedWords: hasExplicitBannedWords ? base.bannedWords : true,
-    };
-  };
+  const getEffectiveRoleplayPreset = (pureRandomMode: boolean): PromptPreset =>
+    loadRoleplayPromptPreset(pureRandomMode);
 
   // Bound to this account's storage (with fallback to window.localStorage).
   const getPersistedApiKey = (): string => {

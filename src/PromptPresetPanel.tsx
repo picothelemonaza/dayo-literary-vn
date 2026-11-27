@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  loadPromptPreset,
+  loadRoleplayPromptPreset,
   savePromptPreset,
   TOGGLEABLE_SECTIONS,
   type PromptPreset,
@@ -23,25 +23,9 @@ const FLAGS: Array<{ key: keyof Pick<PromptPreset, 'sonize' | 'faithMode' | 'pri
   { key: 'randomizer', label: "Gợi ý diễn biến" },
 ];
 
-function loadInitialPanelPreset(): PromptPreset {
-  try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('dayo_prompt_preset') : null;
-    if (!raw) {
-      return {
-        disabledSections: [],
-        extraInstructions: '',
-        variation: 65,
-        randomizer: true,
-        bannedWords: true,
-      };
-    }
-  } catch {}
-  return loadPromptPreset();
-}
-
 export function PromptPresetPanel() {
-  const [preset, setPreset] = useState<PromptPreset>(() => loadInitialPanelPreset());
-  const [variation, setVariation] = useState<number>(() => clampVariation(loadInitialPanelPreset().variation));
+  const [preset, setPreset] = useState<PromptPreset>(() => loadRoleplayPromptPreset(false));
+  const [variation, setVariation] = useState<number>(() => clampVariation(loadRoleplayPromptPreset(false).variation));
   const [savedAt, setSavedAt] = useState<number>(0);
 
   const commit = (next: PromptPreset) => {
@@ -92,7 +76,7 @@ export function PromptPresetPanel() {
             onChange={(e) => {
               const nextVal = Number(e.target.value);
               setVariation(nextVal);
-              commit({ ...preset, variation: nextVal > 0 ? nextVal : undefined });
+              commit({ ...preset, variation: nextVal });
             }}
             className="flex-1 accent-[#E895B7] cursor-pointer"
           />
@@ -119,7 +103,7 @@ export function PromptPresetPanel() {
 
       <textarea
         value={preset.extraInstructions}
-        onChange={(e) => setPreset({ ...preset, extraInstructions: e.target.value })}
+        onChange={(e) => commit({ ...preset, extraInstructions: e.target.value })}
         onBlur={() => commit(preset)}
         rows={3}
         maxLength={2000}

@@ -41,8 +41,17 @@ export interface PromptPreset {
 }
 
 export const EMPTY_PRESET: PromptPreset = { disabledSections: [], extraInstructions: '' };
+export const DEFAULT_ROLEPLAY_PRESET: PromptPreset = {
+  disabledSections: [],
+  extraInstructions: '',
+  variation: 65,
+  randomizer: true,
+  bannedWords: true,
+};
 export const PROMPT_PRESET_KEY = 'dayo_prompt_preset';
 export const CONTRACT_MARKER = '\n\nHỢP ĐỒNG ĐẦU RA';
+
+let inMemoryPresetRaw: string | null = null;
 
 /** Sections a user is allowed to switch off. Anything not listed stays mandatory. */
 export const TOGGLEABLE_SECTIONS = [
@@ -62,15 +71,19 @@ export function sanitizePreset(input: unknown): PromptPreset {
     : [];
   const extra = typeof raw.extraInstructions === 'string' ? raw.extraInstructions.slice(0, 2000) : '';
   const preset: PromptPreset = { disabledSections: disabled, extraInstructions: extra };
-  // Chỉ ghi khoá khi bật, để preset mặc định vẫn đúng nguyên dạng cũ (đã khoá bằng golden test).
+  // Chỉ ghi khoá khi được đặt tường minh, để preset rỗng vẫn đúng nguyên dạng cũ (đã khoá bằng golden test)
+  // nhưng vẫn giữ nguyên lựa chọn tắt (false / 0) của người dùng khi tải lại tab.
   if (raw.sonize === true) preset.sonize = true;
   if (raw.faithMode === true) preset.faithMode = true;
   if (raw.priority === true) preset.priority = true;
-  if (raw.bannedWords === true) preset.bannedWords = true;
+  if (typeof raw.bannedWords === 'boolean') preset.bannedWords = raw.bannedWords;
   if (raw.continuity === true) preset.continuity = true;
-  const variation = clampVariation((raw as { variation?: unknown }).variation);
-  if (variation > 0) preset.variation = variation;
-  if (raw.randomizer === true) preset.randomizer = true;
+  const rawVariation = (raw as { variation?: unknown }).variation;
+  if (typeof rawVariation === 'number' || (typeof rawVariation === 'string' && rawVariation.trim() !== '')) {
+    const variation = clampVariation(rawVariation);
+    preset.variation = variation;
+  }
+  if (typeof raw.randomizer === 'boolean') preset.randomizer = raw.randomizer;
   const ranges = (raw as { randomRanges?: unknown }).randomRanges;
   if (ranges && typeof ranges === 'object' && !Array.isArray(ranges)) {
     const clean: Record<string, number> = {};
@@ -85,9 +98,20 @@ export function sanitizePreset(input: unknown): PromptPreset {
   return preset;
 }
 
+export function readRawPromptPreset(storage?: Pick<Storage, 'getItem'> | null): string | null {
+  try {
+    if (storage === undefined) {
+      return inMemoryPresetRaw ?? workspaceStorage?.getItem(PROMPT_PRESET_KEY) ?? null;
+    }
+    return storage?.getItem(PROMPT_PRESET_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadPromptPreset(storage?: Pick<Storage, 'getItem'> | null): PromptPreset {
   try {
-    const raw = (storage ?? workspaceStorage)?.getItem(PROMPT_PRESET_KEY);
+    const raw = readRawPromptPreset(storage);
     if (!raw) return EMPTY_PRESET;
     return sanitizePreset(JSON.parse(raw));
   } catch {
@@ -95,9 +119,39 @@ export function loadPromptPreset(storage?: Pick<Storage, 'getItem'> | null): Pro
   }
 }
 
+export function loadRoleplayPromptPreset(
+  pureRandomMode: boolean = false,
+  storage?: Pick<Storage, 'getItem'> | null,
+): PromptPreset {
+  const defaultVariation = pureRandomMode ? 100 : (DEFAULT_ROLEPLAY_PRESET.variation ?? 65);
+  const raw = readRawPromptPreset(storage);
+  if (!raw) {
+    return {
+      ...DEFAULT_ROLEPLAY_PRESET,
+      disabledSections: [...DEFAULT_ROLEPLAY_PRESET.disabledSections],
+      variation: defaultVariation,
+    };
+  }
+  const base = loadPromptPreset(storage);
+  const hasExplicitVariation = base.variation !== undefined;
+  const effectiveVariation = hasExplicitVariation
+    ? (pureRandomMode ? Math.max(base.variation ?? 0, 85) : base.variation)
+    : defaultVariation;
+  return {
+    ...base,
+    variation: effectiveVariation,
+    randomizer: base.randomizer !== undefined ? base.randomizer : true,
+    bannedWords: base.bannedWords !== undefined ? base.bannedWords : true,
+  };
+}
+
 export function savePromptPreset(preset: PromptPreset, storage?: Pick<Storage, 'setItem'> | null): void {
   try {
-    (storage ?? workspaceStorage)?.setItem(PROMPT_PRESET_KEY, JSON.stringify(preset));
+    const serialized = JSON.stringify(preset);
+    if (storage === undefined) {
+      inMemoryPresetRaw = serialized;
+    }
+    (storage ?? workspaceStorage)?.setItem(PROMPT_PRESET_KEY, serialized);
   } catch {
     /* storage full or blocked: preset is optional, never break the chat */
   }

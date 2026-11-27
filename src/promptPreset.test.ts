@@ -5,6 +5,7 @@ import {
   applyPromptPreset,
   sectionIdOf,
   loadPromptPreset,
+  loadRoleplayPromptPreset,
   savePromptPreset,
   EMPTY_PRESET,
   PROMPT_PRESET_KEY,
@@ -63,6 +64,34 @@ store.set(PROMPT_PRESET_KEY, '{not json');
 assert.deepEqual(loadPromptPreset(fake), EMPTY_PRESET, 'corrupt preset falls back to empty');
 store.set(PROMPT_PRESET_KEY, '{"disabledSections":[1,"CHI TIẾT CỤ THỂ"]}');
 assert.deepEqual(loadPromptPreset(fake).disabledSections, ['CHI TIẾT CỤ THỂ'], 'non-strings dropped');
+
+// 6. Roleplay preset persistence across tab/panel reloads (including explicit false and variation=0).
+store.delete(PROMPT_PRESET_KEY);
+assert.deepEqual(loadRoleplayPromptPreset(false, fake), {
+  disabledSections: [],
+  extraInstructions: '',
+  variation: 65,
+  randomizer: true,
+  bannedWords: true,
+});
+savePromptPreset({
+  disabledSections: ['NHỊP THAY ĐỔI'],
+  extraInstructions: 'Giữ nhịp chậm.',
+  sonize: true,
+  faithMode: true,
+  variation: 0,
+  randomizer: false,
+  bannedWords: false,
+}, fake);
+assert.deepEqual(loadRoleplayPromptPreset(false, fake), {
+  disabledSections: ['NHỊP THAY ĐỔI'],
+  extraInstructions: 'Giữ nhịp chậm.',
+  sonize: true,
+  faithMode: true,
+  variation: 0,
+  randomizer: false,
+  bannedWords: false,
+});
 
 console.log('prompt preset tests passed');
 
