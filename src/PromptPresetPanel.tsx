@@ -203,6 +203,26 @@ export function PromptPresetPanel() {
         })}
       </div>
 
+      <div className="mb-2">
+        <label className="block text-[10px] font-medium text-[#8C4E68] dark:text-[#E0B2C7] mb-1">
+          Khóa xưng hô cố định (tùy chọn)
+        </label>
+        <input
+          type="text"
+          value={preset.pronounLock || ''}
+          onChange={(e) => {
+            const val = e.target.value.slice(0, 400);
+            const nextPreset: PromptPreset = { ...preset };
+            if (val.trim()) nextPreset.pronounLock = val;
+            else delete nextPreset.pronounLock;
+            commit(nextPreset);
+          }}
+          maxLength={400}
+          placeholder="VD: Cảnh Thần xưng em - gọi chị; ngôi kể gọi Linh là cô"
+          className="w-full px-2.5 py-1.5 text-[11px] rounded-xl bg-white dark:bg-white/5 border border-[#F5C6DA] dark:border-[#523042] focus:outline-none focus:border-[#E58BB1] text-[#5C3244] dark:text-[#F4C2D7]"
+        />
+      </div>
+
       <textarea
         value={preset.extraInstructions}
         onChange={(e) => commit({ ...preset, extraInstructions: e.target.value })}

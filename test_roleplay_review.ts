@@ -175,6 +175,10 @@ assert.equal(findStyleTics(FAITH_MODE_SECTION).length, 0, 'Faith sample must hav
 assert.equal(findStyleTics(FAITH_MAGNUS_SECTION).length, 0, 'FaithMagnus section must have zero style tics');
 assert.ok(!FAITH_MAGNUS_SECTION.includes('NPC'), 'FaithMagnus section must not contain NPC');
 assert.ok(!FAITH_MAGNUS_SECTION.includes('CẤM'), 'FaithMagnus section must not contain CẤM');
+assert.ok(FAITH_MAGNUS_SECTION.includes('Khóa ma trận xưng hô'));
+assert.ok(FAITH_MAGNUS_SECTION.includes('KHAI THÁC CHI TIẾT NHỎ'));
+assert.ok(prompt.includes('Khai thác chi tiết nhỏ (micro-details)'));
+assert.ok(prompt.includes('Đồng nhất xưng hô & ngôi kể:'));
 assert.equal(buildFaithMagnusPrompt({ enabled: false }), '');
 assert.ok(BANNED_WORDS_SECTION.includes('không... không... mà...'));
 

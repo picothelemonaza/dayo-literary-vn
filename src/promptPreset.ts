@@ -49,6 +49,8 @@ export interface PromptPreset {
   randomRanges?: Record<string, number>;
   /** Các khía cạnh đời sống bị người chơi tắt khỏi bộ quay Life Randomizer. */
   disabledLifeAspects?: string[];
+  /** Khóa xưng hô cố định do người chơi đặt (vd: "Cảnh Thần xưng em - gọi chị"). */
+  pronounLock?: string;
   /** Danh sách ghi chú cải thiện văn phong/roleplay từ Stage of Literary (lưu trong IndexedDB). */
   literaryStage?: string[];
 }
@@ -123,6 +125,10 @@ export function sanitizePreset(input: unknown): PromptPreset {
       if (value !== undefined && known.has(tag.key) && n > 0) clean[tag.key] = n;
     }
     if (Object.keys(clean).length > 0) preset.randomRanges = clean;
+  }
+  const rawPronounLock = (raw as { pronounLock?: unknown }).pronounLock;
+  if (typeof rawPronounLock === 'string' && rawPronounLock.trim()) {
+    preset.pronounLock = rawPronounLock.trim().slice(0, 400);
   }
   const rawStage = (raw as { literaryStage?: unknown }).literaryStage;
   if (Array.isArray(rawStage)) {
@@ -219,6 +225,7 @@ export function applyPromptPreset(prompt: string, preset: PromptPreset = EMPTY_P
   const text = String(prompt || '');
   const disabled = new Set(preset.disabledSections.map((s) => s.trim()));
   const extra = String(preset.extraInstructions || '').trim();
+  const pronounLock = String(preset.pronounLock || '').trim().slice(0, 400);
 
   const contractAt = text.lastIndexOf(CONTRACT_MARKER);
   const head = contractAt === -1 ? text : text.slice(0, contractAt);
@@ -269,11 +276,14 @@ export function applyPromptPreset(prompt: string, preset: PromptPreset = EMPTY_P
     ? preset.literaryStage.map((s) => String(s || '').trim().slice(0, 600)).filter(Boolean).slice(0, 30)
     : [];
 
-  if (!extra && literaryItems.length === 0) return body + contract;
+  if (!extra && !pronounLock && literaryItems.length === 0) return body + contract;
   if (contractAt === -1) return body + contract;
   // Chỉ thị riêng và Stage of Literary phải nằm TRONG khối hợp đồng, vì khối này về sau được chuyển
   // xuống cuối danh sách tin nhắn (depth injection). Đặt trước marker thì bị bỏ lại trong system.
   const injectedLines: string[] = [];
+  if (pronounLock) {
+    injectedLines.push(`KHÓA XƯNG HÔ CỐ ĐỊNH DO NGƯỜI CHƠI ĐẶT (bắt buộc giữ đúng 100%): ${pronounLock}`);
+  }
   if (extra) {
     const clean = extra.slice(0, 2000);
     injectedLines.push(`CHỈ THỊ RIÊNG (ưu tiên cao nhất, không mâu thuẫn với quyền người chơi): ${clean}`);

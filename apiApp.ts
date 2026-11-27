@@ -5,6 +5,8 @@ import { buildMasterSystemInstruction, compactBudgetWithReminder, splitOutputCon
 import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, sanitizePreset } from './src/promptPreset.js';
 import { applyVariationPrompt } from './src/variation.js';
 import { applyRandomizerPrompt } from './src/randomizer.js';
+import { applyPronounContinuityPrompt } from './src/pronounContinuity.js';
+import { mergeStoryStates } from './src/storyLedger.js';
 import { buildStopSequences } from './src/stopSequences.js';
 import { sanitizeGeneratedLore } from './src/worldInfo.js';
 import { buildRepairPrompt, parseRepairs } from './src/sentenceRepair.js';
@@ -973,7 +975,7 @@ app.use(express.json({ limit: '10mb' }));
       // Preset do client gửi lên (proxy không đọc được localStorage). Lọc lại ở server:
       // chỉ mục nằm trong allowlist mới tắt được, chỉ thị riêng cắt ở 2.000 ký tự.
       const promptPreset = sanitizePreset((req.body as any)?.promptPreset);
-      const effectiveSystemInstruction = applyRandomizerPrompt(
+      const baseEffectiveInstruction = applyRandomizerPrompt(
         applyVariationPrompt(
           applyPromptPreset(systemInstruction, promptPreset),
           promptPreset,
@@ -983,6 +985,16 @@ app.use(express.json({ limit: '10mb' }));
         promptPreset,
         { contractMarker: CONTRACT_MARKER, messages }
       );
+      const effectiveSystemInstruction = isFreeChat
+        ? baseEffectiveInstruction
+        : applyPronounContinuityPrompt(baseEffectiveInstruction, {
+            contractMarker: CONTRACT_MARKER,
+            messages,
+            charList,
+            userPersona,
+            ledgerPronouns: mergeStoryStates(messages).pronouns,
+            storyStateText: typeof storyState === 'string' ? storyState : undefined,
+          });
 
       // Cơ chế Ngầm Tự Động Compact Lịch Sử (Auto-Compact Memory)
       // Mặc định BẬT cho tất cả model (đặc biệt các provider tính theo token như APIZ, OpenAI, Gemini)

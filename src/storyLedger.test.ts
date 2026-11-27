@@ -248,3 +248,38 @@ test('repeating the same open work does not make it newer than actual developmen
   const changed = extractStoryState(tag({ threads: [{ ...first, knownBy: ['An'] }] }));
   assert.deepEqual(mergeStoryState(old, changed).threads?.map((thread) => thread.id), ['key-holder', 'handover']);
 });
+
+test('pronouns ledger preserves pairwise address and narrator pronoun across 30+ turns', () => {
+  const initial = {
+    version: 1,
+    pronouns: [
+      { from: 'Cảnh Thần', to: 'Trúc Linh', self: 'em', address: 'chị', narrator: 'cậu' },
+      { from: 'bad', to: 'target', self: 123, address: 'bạn' },
+    ],
+  };
+  const turn = (value: unknown) => ({ role: 'model', content: tag(value) });
+  const history = [
+    turn(initial),
+    ...Array.from({ length: 32 }, (_, i) => turn({ version: 1, facts: [{ text: `Fact ${i}`, status: 'confirmed' }] })),
+  ];
+  const merged = mergeStoryStates(history);
+  assert.equal(merged.pronouns?.length, 1);
+  assert.deepEqual(merged.pronouns?.[0], {
+    from: 'Cảnh Thần',
+    to: 'Trúc Linh',
+    self: 'em',
+    address: 'chị',
+    narrator: 'cậu',
+  });
+  const formatted = formatStoryStateForPrompt(merged);
+  assert.ok(formatted.includes('Xưng hô & ngôi kể đã ghi nhận'));
+  assert.ok(formatted.includes('Cảnh Thần -> Trúc Linh: tự xưng "em", gọi "chị" [ngôi kể: "cậu"]'));
+
+  // Updating self/address preserves previous narrator when narrator is omitted
+  const updated = mergeStoryState(
+    merged,
+    extractStoryState(tag({ version: 1, pronouns: [{ from: 'Cảnh Thần', to: 'Trúc Linh', self: 'tôi', address: 'chị' }] })),
+  );
+  assert.equal(updated.pronouns?.[0].self, 'tôi');
+  assert.equal(updated.pronouns?.[0].narrator, 'cậu');
+});

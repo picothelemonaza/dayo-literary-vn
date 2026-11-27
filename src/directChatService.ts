@@ -8,6 +8,8 @@ import { buildMasterSystemInstruction, compactBudgetWithReminder, splitOutputCon
 import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, loadPromptPreset, sanitizePreset, type PromptPreset } from './promptPreset.js';
 import { applyVariationPrompt } from './variation.js';
 import { applyRandomizerPrompt } from './randomizer.js';
+import { applyPronounContinuityPrompt } from './pronounContinuity.js';
+import { mergeStoryStates } from './storyLedger.js';
 import { isRoleplayRequest } from '../roleplayContext.js';
 import { buildStopSequences } from './stopSequences.js';
 
@@ -279,7 +281,7 @@ async function executeDirectOpenAiFetch(
 
   // Preset người dùng: bật/tắt mục và chèn chỉ thị riêng (đặt ngay trước hợp đồng đầu ra).
   const promptPreset = req.promptPreset ? sanitizePreset(req.promptPreset) : loadPromptPreset();
-  const effectiveSystemInstruction = applyRandomizerPrompt(
+  const baseEffectiveInstruction = applyRandomizerPrompt(
     applyVariationPrompt(
       applyPromptPreset(systemInstruction, promptPreset),
       promptPreset,
@@ -289,6 +291,16 @@ async function executeDirectOpenAiFetch(
     promptPreset,
     { contractMarker: CONTRACT_MARKER, messages }
   );
+  const effectiveSystemInstruction = isFreeChat
+    ? baseEffectiveInstruction
+    : applyPronounContinuityPrompt(baseEffectiveInstruction, {
+        contractMarker: CONTRACT_MARKER,
+        messages,
+        charList,
+        userPersona,
+        ledgerPronouns: mergeStoryStates(messages).pronouns,
+        storyStateText: typeof storyState === 'string' ? storyState : undefined,
+      });
 
   const shouldAutoCompact = aiConfig?.autoCompact !== false;
   const compactWindow = typeof aiConfig?.compactWindow === 'number' && aiConfig.compactWindow >= 6

@@ -86,6 +86,7 @@ savePromptPreset({
   randomizer: false,
   bannedWords: false,
   disabledLifeAspects: ['weather_microclimate', 'tiny_hobbies'],
+  pronounLock: 'Cảnh Thần xưng em - gọi chị',
 }, fake);
 assert.deepEqual(loadRoleplayPromptPreset(false, fake), {
   disabledSections: ['NHỊP THAY ĐỔI'],
@@ -98,6 +99,7 @@ assert.deepEqual(loadRoleplayPromptPreset(false, fake), {
   randomizer: false,
   bannedWords: false,
   disabledLifeAspects: ['weather_microclimate', 'tiny_hobbies'],
+  pronounLock: 'Cảnh Thần xưng em - gọi chị',
 });
 
 console.log('prompt preset tests passed');

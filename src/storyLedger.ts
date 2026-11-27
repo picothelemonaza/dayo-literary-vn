@@ -114,6 +114,14 @@ export interface StoryThread {
   knownBy?: string[];
 }
 
+export interface StoryPronounEntry {
+  from: string;
+  to: string;
+  self: string;
+  address: string;
+  narrator?: string;
+}
+
 export interface StoryState {
   version: number;
   facts: StoryFact[];
@@ -121,6 +129,7 @@ export interface StoryState {
   actors: StoryActor[];
   locations: StoryLocation[];
   threads?: StoryThread[];
+  pronouns?: StoryPronounEntry[];
 }
 
 /** One entry of the history passed to `mergeStoryStates`. */
@@ -305,6 +314,32 @@ function parseThreads(input: unknown): StoryThread[] {
   return threads;
 }
 
+const MAX_PRONOUN_TOKEN_LENGTH = 40;
+const MAX_PRONOUNS = 24;
+
+function parsePronouns(input: unknown): StoryPronounEntry[] {
+  if (!Array.isArray(input)) return [];
+  const out: StoryPronounEntry[] = [];
+  for (const item of input.slice(0, MAX_PRONOUNS)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const r = item as Record<string, unknown>;
+    const from = capText(asString(r.from), MAX_NAME_LENGTH);
+    const to = capText(asString(r.to), MAX_NAME_LENGTH);
+    const self = capText(asString(r.self), MAX_PRONOUN_TOKEN_LENGTH);
+    const address = capText(asString(r.address), MAX_PRONOUN_TOKEN_LENGTH);
+    if (!from || !to || !self || !address) continue;
+    const narrator = capText(asString(r.narrator), MAX_PRONOUN_TOKEN_LENGTH);
+    out.push({
+      from,
+      to,
+      self,
+      address,
+      ...(narrator ? { narrator } : {}),
+    });
+  }
+  return out;
+}
+
 /** Parse the inside of one `<story_state>` tag into a fresh delta state. */
 function parseStateInner(inner: string): StoryState | null {
   let jsonText = trimText(inner);
@@ -362,6 +397,8 @@ function parseStateInner(inner: string): StoryState | null {
   }
   const threads = parseThreads(r.threads);
   if (threads.length) state.threads = threads;
+  const pronouns = parsePronouns(r.pronouns);
+  if (pronouns.length) state.pronouns = pronouns;
   return state;
 }
 
@@ -464,6 +501,25 @@ function mergeInPlace(target: StoryState, delta: StoryState): void {
       ...items.filter(({ status }) => status === 'resolved').slice(-8),
     ];
   }
+  if (delta.pronouns?.length) {
+    const map = new Map<string, StoryPronounEntry>();
+    for (const existing of target.pronouns ?? []) {
+      map.set(`${normalizeKey(existing.from)}\u0000${normalizeKey(existing.to)}`, { ...existing });
+    }
+    for (const incoming of delta.pronouns) {
+      const key = `${normalizeKey(incoming.from)}\u0000${normalizeKey(incoming.to)}`;
+      const prev = map.get(key);
+      map.delete(key);
+      map.set(key, {
+        from: incoming.from,
+        to: incoming.to,
+        self: incoming.self,
+        address: incoming.address,
+        ...(incoming.narrator ? { narrator: incoming.narrator } : prev?.narrator ? { narrator: prev.narrator } : {}),
+      });
+    }
+    target.pronouns = [...map.values()].slice(-MAX_PRONOUNS);
+  }
   capList(target.facts, MAX_FACTS);
   capList(target.events, MAX_EVENTS);
   capList(target.actors, MAX_ACTORS);
@@ -478,6 +534,7 @@ function cloneState(state: StoryState): StoryState {
     actors: state.actors.map((a) => ({ ...a })),
     locations: state.locations.map((l) => ({ ...l })),
     ...(state.threads ? { threads: state.threads.map((thread) => ({ ...thread, knownBy: thread.knownBy?.slice() })) } : {}),
+    ...(state.pronouns ? { pronouns: state.pronouns.map((entry) => ({ ...entry })) } : {}),
   };
 }
 
@@ -618,12 +675,26 @@ export function formatStoryStateForPrompt(state: StoryState | null | undefined):
   const lines: string[] = [];
 
   const hasAny =
-    st.events.length > 0 || st.facts.length > 0 || st.actors.length > 0 || st.locations.length > 0 || Boolean(st.threads?.length);
+    st.events.length > 0 ||
+    st.facts.length > 0 ||
+    st.actors.length > 0 ||
+    st.locations.length > 0 ||
+    Boolean(st.threads?.length) ||
+    Boolean(st.pronouns?.length);
   if (!hasAny) return '';
 
   lines.push(
     'TRẠNG THÁI TRUYỆN (tạm thời, do mô hình ghi nhận từ diễn biến — không phải sự thật đã xác minh, không phải kịch bản bắt buộc):'
   );
+
+  if (st.pronouns?.length) {
+    lines.push('Xưng hô & ngôi kể đã ghi nhận (giữ đồng nhất trừ khi có biến cố đổi vai vế):');
+    const pronounRows = st.pronouns.map((entry) => {
+      const narr = entry.narrator ? ` [ngôi kể: "${entry.narrator}"]` : '';
+      return `- ${entry.from} -> ${entry.to}: tự xưng "${entry.self}", gọi "${entry.address}"${narr}`;
+    });
+    lines.push(...boundedLedgerRows(pronounRows, 1_400));
+  }
 
   if (st.threads?.length) {
     lines.push('Việc đã gieo có thể quay lại (ghi nhận từ lịch sử; giữ lịch và người biết, không tự giải quyết thay người chơi):');

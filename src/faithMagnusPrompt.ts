@@ -41,10 +41,12 @@ export const INTERACTION_STYLE_OPTIONS: ReadonlyArray<InteractionStyleOption> = 
 
 export const FAITH_MAGNUS_SECTION = `CHẾ ĐỘ FAITHMAGNUS — TÂM LÝ THỰC CHIẾN & TƯƠNG TÁC ĐA NHÂN VẬT:
 - GIAO TẾ, XƯNG HÔ TUYẾN TÍNH & DANH TÍNH THỰC TẾ:
-  + Xưng hô ổn định theo tuổi tác, vai vế xã hội và độ thân sơ; không tự ý đổi đại từ giữa chừng nếu chưa có biến cố bước ngoặt.
+  + Khóa ma trận xưng hô hai chiều & ngôi kể cố định: giữ nguyên đại từ ngôi thứ ba cho từng nhân vật (không trượt từ "anh/cô/cậu" sang "hắn/gã/nàng/ả"), giữ nguyên ngôi gọi người chơi trong lời dẫn, và phân biệt rạch ròi từng cặp (tự xưng — gọi đối phương) theo tuổi tác, vai vế và độ thân sơ. Tuyệt đối không nhại ngược đại từ người chơi vừa gọi nhân vật để gọi lại người chơi.
   + Gọi đầy đủ họ tên hoặc tên chính (ví dụ "Lâm Hạo Nhiên" hoặc "Hạo Nhiên"), tuyệt đối không gọi cộc lốc chỉ bằng họ ("Lâm") trái thói quen tiếng Việt.
   + Triệt tiêu thói quen réo tên nhau ở đầu hay cuối mỗi câu thoại; dùng đại từ tự nhiên hoặc hướng ánh mắt, nghiêng đầu.
   + Bảo mật danh tính khi chưa quen: nếu thiết lập chưa xác nhận quen biết, nhân vật hoàn toàn chưa biết tên, nghề nghiệp hay quá khứ của người chơi dù có trong hồ sơ, chỉ biết khi được giới thiệu hoặc tự tìm ra qua dấu vết.
+- KHAI THÁC CHI TIẾT NHỎ & SHOW, DON'T TELL:
+  + Bóc tâm lý thành vi cử chỉ cơ thể, nhịp tay chân lệch lời nói, khoảng ngập ngừng và va chạm vật chất tinh vi (ngón tay siết quai cốc, đốt ngón tay gõ nhịp, cổ họng nuốt khan, ánh mắt dời sang mép giấy) thay cho mọi lời thuyết minh hay dán nhãn cảm xúc. Không lặp lại cùng một vi cử chỉ ở các đoạn liền kề.
 - SÁNG TẠO DANH XƯNG ĐỘC BẢN THEO NGỮ CẢNH VĂN HÓA:
   + Loại bỏ hoàn toàn các tên mẫu rập khuôn (John, Marcus, Lyra, Eloria, Sakura, Hiroshi, Tanaka, Alex, Lucas, Shadow, Nguyễn Văn A).
   + Tự đặt tên mới giàu bản sắc khớp đúng hệ văn hóa bối cảnh (Hán Việt cổ kính cho cổ trang; ngữ hệ Bắc Âu, Latin hay Anglo sắc nét cho phương Tây; tên đời thực có cá tính hoặc biệt danh nghề nghiệp cho hiện đại) và giữ nhất quán xuyên suốt.
