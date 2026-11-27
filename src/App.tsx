@@ -496,7 +496,7 @@ function splitStoryStateBlocks(raw: string): { prose: string; blocks: string[] }
 // A completed short turn is valid. Continue only truncation or a passive ending.
 const AUTO_CONTINUE_MAX = 1;
 const AUTO_CONTINUE_INSTRUCTION =
-  'Viết tiếp ngay từ đúng chỗ văn bản vừa dừng, cùng mạch và cùng cảnh. Không tóm tắt lại, không nhắc lại câu đã viết, không mở cảnh mới, không hỏi người chơi. Triển khai tiếp phản ứng của nhân vật, biến đổi của đồ vật và môi trường, hậu quả vật lý; vẫn giữ nguyên quy tắc không viết thay lời, suy nghĩ, cảm xúc hay hành động của người chơi. Kết thúc bằng khối <story_state> như hợp đồng đầu ra.';
+  'Viết tiếp ngay từ đúng chỗ văn bản vừa dừng, cùng mạch và cùng cảnh. Không tóm tắt lại, không nhắc lại câu đã viết, không mở cảnh mới, không đặt câu hỏi chọn lựa kiểu A hay B cho người chơi và không kết thúc bằng câu hỏi; hãy khép lại bằng kết thúc mở qua hành động của nhân vật hoặc biến đổi của môi trường, đồng thời giữ nguyên quy tắc không viết thay lời, suy nghĩ, cảm xúc, trang phục hay hành động của người chơi. Kết thúc bằng khối <story_state> như hợp đồng đầu ra.';
 
 type LoreStateMap = Record<string, { activeUntil: number; cooldownUntil: number }>;
 

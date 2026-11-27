@@ -22,16 +22,19 @@ export function tailOf(prose: string, words = TAIL_WORDS): string {
   return parts.slice(-words).join(' ');
 }
 
-/** True when the reply ends by waiting for the player instead of moving the scene. */
+/** True when the reply ends by waiting for the player or ends directly on a question instead of an open scene beat. */
 export function needsForwardNudge(prose: string): boolean {
-  const tail = tailOf(prose);
+  const trimmed = String(prose || '').trim();
+  if (!trimmed) return false;
+  // Ending directly on a question mark violates Dayo's open-ending rule; nudge a closing action/scene beat.
+  if (/[?？][”"»'’*\s]*$/u.test(trimmed)) return true;
+  const tail = tailOf(trimmed);
   if (!tail) return false;
-  // A question, offer or disclosure needs room for the player to answer. A regex
-  // cannot establish that this interaction is finished; do not auto-advance it.
+  // An earlier spoken quote followed by non-waiting action stays untouched.
   if (/[?？"“”«»]/u.test(tail)) return false;
   return WAITING.some((pattern) => pattern.test(tail));
 }
 
 /** Instruction used for that single extra pass. */
 export const FORWARD_NUDGE_INSTRUCTION =
-  'Xem điểm dừng vừa rồi trong ngữ cảnh: nếu đang có câu hỏi, đề nghị, tiết lộ hoặc lựa chọn cần người chơi đáp lại thì giữ điểm dừng, không thêm biến cố hay chuyển cảnh. Chỉ khi cảnh thực sự lặp lại mà chưa có tương tác có ý nghĩa, tiếp nối ngắn bằng lời nói, hành động hoặc hệ quả hợp mục tiêu của nhân vật. Không ép phương tiện chuyển bánh, nhân vật rời đi hay cuộc trò chuyện kết thúc. Không tóm tắt, không viết thay lời, suy nghĩ, cảm xúc hay hành động của người chơi. Kết thúc bằng khối <story_state> như hợp đồng đầu ra.';
+  'Xem điểm dừng vừa rồi trong ngữ cảnh: nếu phần cuối đang dừng ở một câu hỏi hoặc nhịp đứng chờ thụ động, hãy viết nối thêm 1–2 câu hành động thực tế của nhân vật hoặc chuyển động của hiện trường để khép lại bằng một kết thúc mở tự nhiên (nếu đã là kết thúc mở hợp cảnh thì giữ điểm dừng). Không đặt câu hỏi chọn lựa kiểu A hay B cho người chơi, không kết thúc bằng câu hỏi, không ép phương tiện chuyển bánh hay cuộc trò chuyện kết thúc sớm. Không tóm tắt, không viết thay lời, suy nghĩ, cảm xúc hay hành động của người chơi. Kết thúc bằng khối <story_state> như hợp đồng đầu ra.';

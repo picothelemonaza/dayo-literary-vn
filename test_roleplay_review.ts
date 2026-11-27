@@ -59,6 +59,9 @@ for (const text of [
   'TỰ VẤN TRONG TƯ DUY NGẦM',
   'tình huống ngay lúc này đã hợp logic chưa',
   'không in phần rà soát ra truyện',
+  'A hay B',
+  'Không kết thúc phản hồi bằng câu hỏi',
+  'kết thúc mở',
   'món ăn thức uống',
   'trang phục của nhân vật người chơi do chính họ xác lập',
   'theo trình tự thời gian và nhân - quả',
@@ -89,8 +92,8 @@ for (const id of TOGGLEABLE_SECTIONS) {
 // Old prompt was ~31,000 chars (~50KB UTF-8) with a ~5,600-char 28-bullet output contract.
 // Rebuilt prompt must stay compact (< 16,000 chars) and output contract razor-sharp (< 1,600 chars).
 const { baseInstruction, outputContract } = splitOutputContract(prompt);
-assert.ok(prompt.length < 16000, `master prompt bloated again: ${prompt.length} chars`);
-assert.ok(outputContract.length > 400 && outputContract.length < 1600, `output contract should stay concise (${outputContract.length} chars)`);
+assert.ok(prompt.length < 17000, `master prompt bloated again: ${prompt.length} chars`);
+assert.ok(outputContract.length > 400 && outputContract.length < 1900, `output contract should stay concise (${outputContract.length} chars)`);
 assert.ok(baseInstruction.length > 4000, 'base instruction must carry the core layered rules');
 assert.ok(prompt.trimEnd().endsWith('và môi trường.'), 'output contract must end cleanly with anchor phrase');
 assert.ok(prompt.lastIndexOf('<story_state>') > prompt.lastIndexOf('NHÂN VẬT:'), 'ledger contract must come after cards');

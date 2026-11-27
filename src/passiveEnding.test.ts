@@ -36,9 +36,12 @@ assert.equal(
 );
 assert.equal(needsForwardNudge(''), false, 'empty prose');
 assert.equal(needsForwardNudge('   '), false, 'whitespace only');
-assert.equal(needsForwardNudge('“Cậu có muốn nghe sự thật không?” Lan ngồi im, chờ câu trả lời.'), false, 'leave a meaningful question to the player');
+assert.equal(needsForwardNudge('“Cậu có muốn nghe sự thật không?” Lan ngồi im, chờ câu trả lời.'), false, 'question followed by a statement beat does not end on ?');
 assert.equal(needsForwardNudge('“Tôi đã gửi lá thư.” Lan giữ nguyên tư thế.'), false, 'a disclosure is progress even without movement');
+assert.equal(needsForwardNudge('Lan nghiêng đầu nhìn sang: “Giờ cậu muốn đi tiếp hay quay lại?”'), true, 'ending directly on a question triggers open-ending nudge');
+assert.equal(needsForwardNudge('Vậy bước tiếp theo em định làm gì?'), true, 'narrator question at the end triggers open-ending nudge');
 assert.ok(FORWARD_NUDGE_INSTRUCTION.includes('giữ điểm dừng'));
+assert.ok(FORWARD_NUDGE_INSTRUCTION.includes('kết thúc mở'));
 assert.ok(!FORWARD_NUDGE_INSTRUCTION.includes('thì chuyển bánh'));
 
 // Only the tail counts: an early waiting sentence followed by action is fine.
