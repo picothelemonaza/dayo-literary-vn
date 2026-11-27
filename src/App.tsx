@@ -133,6 +133,14 @@ import {
 import { PromptPresetPanel } from './PromptPresetPanel';
 import { PromptPreview } from './PromptPreview';
 import { loadPromptPreset, loadRoleplayPromptPreset, type PromptPreset } from './promptPreset';
+import { LiteraryStageTab, LiteraryStageQuickModal } from './LiteraryStageTab';
+import {
+  type LiteraryStageItem,
+  addLiteraryStageItem,
+  getActiveLiteraryStageTexts,
+  loadLiteraryStageItems,
+  updateLiteraryStageItem,
+} from './literaryStage';
 import {
   workspaceStorage as localStorage,
   persistWorkspaceMessages,
@@ -147,7 +155,7 @@ import { groundVisibleNarration } from './pointOfView';
 import { needsForwardNudge, FORWARD_NUDGE_INSTRUCTION } from './passiveEnding';
 import { stripRandomTags } from './randomizer';
 
-type MainTab = 'workspace' | 'characters' | 'ai_settings' | 'profile' | 'database';
+type MainTab = 'workspace' | 'characters' | 'literary_stage' | 'ai_settings' | 'profile' | 'database';
 
 export const isNoDbMode = true;
 if (typeof window !== 'undefined') {
@@ -831,8 +839,14 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 }) {
   const { getItem: getLocalItem, setItem: setLocalItem } = localStorage;
 
-  const getEffectiveRoleplayPreset = (pureRandomMode: boolean): PromptPreset =>
-    loadRoleplayPromptPreset(pureRandomMode);
+  const [literaryStageItems, setLiteraryStageItems] = useState<LiteraryStageItem[]>(() => loadLiteraryStageItems());
+  const [stageModalTargetMsgId, setStageModalTargetMsgId] = useState<string | null>(null);
+
+  const getEffectiveRoleplayPreset = (pureRandomMode: boolean): PromptPreset => {
+    const base = loadRoleplayPromptPreset(pureRandomMode);
+    const activeStage = getActiveLiteraryStageTexts(loadLiteraryStageItems(), activeSessionId);
+    return activeStage.length > 0 ? { ...base, literaryStage: activeStage } : base;
+  };
 
   // Bound to this account's storage (with fallback to window.localStorage).
   const getPersistedApiKey = (): string => {
@@ -3291,6 +3305,45 @@ Sự kiện cốt lõi: "${cleanScenario}"
     }
   };
 
+  const handleSwitchMessageVariant = async (msgId: string, delta: -1 | 1) => {
+    if (!activeSessionId || generatingSessionId === activeSessionId) return;
+    const currentList = guestMessagesMap[activeSessionId] || activeMessages;
+    const targetMsg = currentList.find((m) => m.id === msgId);
+    if (!targetMsg || !Array.isArray(targetMsg.variants) || targetMsg.variants.length <= 1) return;
+    const currentIdx = Math.max(0, Math.min(targetMsg.variants.length - 1, targetMsg.activeVariantIndex || 0));
+    const nextIdx = (currentIdx + delta + targetMsg.variants.length) % targetMsg.variants.length;
+    const chosen = targetMsg.variants[nextIdx];
+    if (!chosen) return;
+
+    const updatedMsg: ChatMessageData = {
+      ...targetMsg,
+      activeVariantIndex: nextIdx,
+      content: chosen.text,
+      emotion: chosen.emotion || targetMsg.emotion || 'Tự nhiên',
+    };
+    const nextList = currentList.map((m) => (m.id === msgId ? updatedMsg : m));
+    setGuestMessagesMap((prev) => ({ ...prev, [activeSessionId]: nextList }));
+    setMessages(nextList);
+    refreshEditedStory(activeSessionId, nextList);
+
+    if (!isNoDbMode) {
+      try {
+        await setDoc(
+          doc(db, 'sessions', activeSessionId, 'messages', msgId),
+          {
+            activeVariantIndex: nextIdx,
+            content: chosen.text,
+            emotion: updatedMsg.emotion,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn('Switch variant err:', err);
+      }
+    }
+  };
+
   const handleRegenerateMessage = async (targetMsgId: string, scenarioSeed?: string) => {
     if (!activeSessionId || isGenerating || abortControllerRef.current) return;
 
@@ -3676,12 +3729,13 @@ Sự kiện cốt lõi: "${cleanScenario}"
               if (deltaText) {
                 const liveText = accumulatedText;
                 if (isRegeneratingExistingModelMsg && targetModelMsg) {
-                  setMessages((prev) =>
-                    prev.map((m) =>
+                  const applyLiveVariant = (list: ChatMessageData[]) =>
+                    list.map((m) =>
                       m && m.id === targetModelMsg.id
                         ? {
                             ...m,
                             content: liveText,
+                            activeVariantIndex: newActiveIndex,
                             variants: Array.isArray(m.variants)
                               ? m.variants.map((v, idx) =>
                                   idx === newActiveIndex ? { ...v, text: liveText } : v
@@ -3689,11 +3743,15 @@ Sự kiện cốt lõi: "${cleanScenario}"
                               : [{ text: liveText, emotion: 'Tự nhiên', createdAt: Date.now() }],
                           }
                         : m
-                    )
-                  );
+                    );
+                  setMessages(applyLiveVariant);
+                  setGuestMessagesMap((prev) => ({
+                    ...prev,
+                    [activeSessionId]: applyLiveVariant(prev[activeSessionId] || []),
+                  }));
                 } else {
-                  setMessages((prev) =>
-                    prev.map((m) =>
+                  const applyLiveNew = (list: ChatMessageData[]) =>
+                    list.map((m) =>
                       m && m.id === newAiMsgId
                         ? {
                             ...m,
@@ -3703,8 +3761,12 @@ Sự kiện cốt lõi: "${cleanScenario}"
                               : [{ text: liveText, emotion: 'Tự nhiên', createdAt: Date.now() }],
                           }
                         : m
-                    )
-                  );
+                    );
+                  setMessages(applyLiveNew);
+                  setGuestMessagesMap((prev) => ({
+                    ...prev,
+                    [activeSessionId]: applyLiveNew(prev[activeSessionId] || []),
+                  }));
                 }
               }
             }
@@ -5043,6 +5105,21 @@ Sự kiện cốt lõi: "${cleanScenario}"
               Nhân vật
             </button>
             <button
+              onClick={() => setActiveTab('literary_stage')}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
+                activeTab === 'literary_stage'
+                  ? 'border-[#E895B7] text-[#5C3A47] dark:text-white font-semibold'
+                  : 'border-transparent hover:text-[#5C3A47] dark:hover:text-white'
+              }`}
+            >
+              <span>Stage of Literary</span>
+              {getActiveLiteraryStageTexts(literaryStageItems, activeSessionId).length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[#F9BDD7] text-[#5C3244] text-[10px] font-bold">
+                  {getActiveLiteraryStageTexts(literaryStageItems, activeSessionId).length}
+                </span>
+              )}
+            </button>
+            <button
               onClick={() => setActiveTab('ai_settings')}
               className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'ai_settings'
@@ -5969,6 +6046,33 @@ Sự kiện cốt lõi: "${cleanScenario}"
                                         <Edit3 className="w-3.5 h-3.5" />
                                       </button>
 
+                                      {Array.isArray(msg.variants) && msg.variants.length > 1 && (() => {
+                                        const vIdx = Math.max(0, Math.min(msg.variants.length - 1, msg.activeVariantIndex || 0));
+                                        return (
+                                          <div className="inline-flex items-center gap-0.5 pr-1 mr-0.5 border-r border-[#F5C6DA] dark:border-[#523042] text-[10px] font-mono-tabular text-[#8C4F6B] dark:text-[#F4C2D7]">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleSwitchMessageVariant(msg.id, -1)}
+                                              disabled={isGenerating}
+                                              className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                                              title="Phiên bản trước"
+                                            >
+                                              <ChevronLeft className="w-3 h-3" />
+                                            </button>
+                                            <span className="px-0.5 select-none">{vIdx + 1}/{msg.variants.length}</span>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleSwitchMessageVariant(msg.id, 1)}
+                                              disabled={isGenerating}
+                                              className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                                              title="Phiên bản sau"
+                                            >
+                                              <ChevronRight className="w-3 h-3" />
+                                            </button>
+                                          </div>
+                                        );
+                                      })()}
+
                                       <button
                                         type="button"
                                         onClick={() => handleRegenerateMessage(msg.id)}
@@ -5981,6 +6085,19 @@ Sự kiện cốt lõi: "${cleanScenario}"
                                         }
                                       >
                                         <RotateCcw className="w-3.5 h-3.5" />
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => setStageModalTargetMsgId(msg.id)}
+                                        className="px-1.5 py-0.5 rounded-lg text-[#8C4F6B] dark:text-[#F4C2D7] hover:bg-[#FFF0F6] dark:hover:bg-white/10 cursor-pointer transition-colors inline-flex items-center gap-1 text-[11px] font-semibold"
+                                        title="Stage of Literary: Nhập điểm muốn cải thiện (lưu Index, không mất khi Regenerate)"
+                                      >
+                                        <Wand2 className="w-3.5 h-3.5 text-[#E58BB1]" />
+                                        <span className="hidden sm:inline">Stage</span>
+                                        {getActiveLiteraryStageTexts(literaryStageItems, activeSessionId).length > 0 && (
+                                          <span className="w-1.5 h-1.5 rounded-full bg-[#E58BB1]" />
+                                        )}
                                       </button>
 
                                       {isModel && (
@@ -6900,6 +7017,26 @@ Sự kiện cốt lõi: "${cleanScenario}"
                   </div>
                 )}
               </div>
+            </motion.div>
+          )}
+
+          {/* TAB: STAGE OF LITERARY */}
+          {activeTab === 'literary_stage' && (
+            <motion.div
+              key="literary_stage"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.16 }}
+              className="flex-1 flex overflow-hidden"
+            >
+              <LiteraryStageTab
+                items={literaryStageItems}
+                activeSessionId={activeSessionId}
+                activeSessionTitle={activeSession?.title || activeCharacter?.name || 'Cuộc chat hiện tại'}
+                onChange={setLiteraryStageItems}
+                onBackToChat={handleExitToChat}
+              />
             </motion.div>
           )}
 
@@ -8105,6 +8242,46 @@ Sự kiện cốt lõi: "${cleanScenario}"
           </div>
         </div>
       )}
+
+      <LiteraryStageQuickModal
+        isOpen={stageModalTargetMsgId !== null}
+        targetMsgId={stageModalTargetMsgId}
+        activeSessionId={activeSessionId}
+        activeSessionTitle={activeSession?.title || activeCharacter?.name || 'Cuộc chat hiện tại'}
+        items={literaryStageItems}
+        isGenerating={isGenerating}
+        onClose={() => setStageModalTargetMsgId(null)}
+        onSaveOnly={(content, scope, sourceMsgId) => {
+          const next = addLiteraryStageItem({
+            content,
+            scope,
+            sessionId: activeSessionId,
+            sessionTitle: activeSession?.title || activeCharacter?.name || 'Cuộc chat hiện tại',
+            sourceMessageId: sourceMsgId,
+          });
+          setLiteraryStageItems(next);
+          showToast('Đã lưu vào Stage of Literary (IndexedDB)', 'success');
+        }}
+        onSaveAndRegenerate={(content, scope, targetMsgId) => {
+          if (content.trim()) {
+            const next = addLiteraryStageItem({
+              content,
+              scope,
+              sessionId: activeSessionId,
+              sessionTitle: activeSession?.title || activeCharacter?.name || 'Cuộc chat hiện tại',
+              sourceMessageId: targetMsgId,
+            });
+            setLiteraryStageItems(next);
+          }
+          void handleRegenerateMessage(targetMsgId);
+        }}
+        onToggleItem={(id) => {
+          const target = literaryStageItems.find((i) => i.id === id);
+          if (!target) return;
+          setLiteraryStageItems(updateLiteraryStageItem(id, { enabled: !target.enabled }));
+        }}
+        onOpenFullTab={() => setActiveTab('literary_stage')}
+      />
     </div>
   );
 }

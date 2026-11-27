@@ -38,6 +38,8 @@ export interface PromptPreset {
   randomizer?: boolean;
   /** Ghi đè `range` cho từng tag quay, vd { region: 300 }. Mặc định dùng bảng range của module. */
   randomRanges?: Record<string, number>;
+  /** Danh sách ghi chú cải thiện văn phong/roleplay từ Stage of Literary (lưu trong IndexedDB). */
+  literaryStage?: string[];
 }
 
 export const EMPTY_PRESET: PromptPreset = { disabledSections: [], extraInstructions: '' };
@@ -94,6 +96,15 @@ export function sanitizePreset(input: unknown): PromptPreset {
       if (value !== undefined && known.has(tag.key) && n > 0) clean[tag.key] = n;
     }
     if (Object.keys(clean).length > 0) preset.randomRanges = clean;
+  }
+  const rawStage = (raw as { literaryStage?: unknown }).literaryStage;
+  if (Array.isArray(rawStage)) {
+    const cleanStage = rawStage
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => s.trim().slice(0, 600))
+      .filter(Boolean)
+      .slice(0, 30);
+    if (cleanStage.length > 0) preset.literaryStage = cleanStage;
   }
   return preset;
 }
@@ -214,13 +225,27 @@ export function applyPromptPreset(prompt: string, preset: PromptPreset = EMPTY_P
     body = `${body}\n\n${FAITH_MODE_SECTION}`;
   }
 
-  if (!extra) return body + contract;
-  // Chỉ thị riêng phải nằm TRONG khối hợp đồng, vì khối này về sau được chuyển xuống cuối danh
-  // sách tin nhắn (depth injection). Đặt trước marker thì nó bị bỏ lại trong system và mất tác dụng.
-  const clean = extra.slice(0, 2000);
+  const literaryItems = Array.isArray(preset.literaryStage)
+    ? preset.literaryStage.map((s) => String(s || '').trim().slice(0, 600)).filter(Boolean).slice(0, 30)
+    : [];
+
+  if (!extra && literaryItems.length === 0) return body + contract;
+  if (contractAt === -1) return body + contract;
+  // Chỉ thị riêng và Stage of Literary phải nằm TRONG khối hợp đồng, vì khối này về sau được chuyển
+  // xuống cuối danh sách tin nhắn (depth injection). Đặt trước marker thì bị bỏ lại trong system.
+  const injectedLines: string[] = [];
+  if (extra) {
+    const clean = extra.slice(0, 2000);
+    injectedLines.push(`CHỈ THỊ RIÊNG (ưu tiên cao nhất, không mâu thuẫn với quyền người chơi): ${clean}`);
+  }
+  if (literaryItems.length > 0) {
+    injectedLines.push(
+      `STAGE OF LITERARY — ĐIỂM CẦN CẢI THIỆN TRONG DIỄN XUẤT & VĂN PHONG (người chơi ghi nhận, bắt buộc áp dụng ngay ở lượt này và không mâu thuẫn quyền tự chủ người chơi):\n${literaryItems.map((item) => `- ${item}`).join('\n')}`
+    );
+  }
   const contractWithExtra = contract.replace(
     CONTRACT_MARKER,
-    `${CONTRACT_MARKER}\nCHỈ THỊ RIÊNG (ưu tiên cao nhất, không mâu thuẫn với quyền người chơi): ${clean}\n`
+    `${CONTRACT_MARKER}\n${injectedLines.join('\n')}\n`
   );
   return body + contractWithExtra;
 }
