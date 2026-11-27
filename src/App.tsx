@@ -131,6 +131,13 @@ import {
   checkStoryConsistency,
 } from './storyLedger';
 import { PromptPresetPanel } from './PromptPresetPanel';
+import {
+  buildLogicalScenarioStartMessage,
+  LOGICAL_SCENARIO_STARTERS,
+  rollLogicalScenarioSeed,
+  SCENARIO_CATEGORIES,
+  type ScenarioCategory,
+} from './scenarioGenerator';
 import { PromptPreview } from './PromptPreview';
 import { loadPromptPreset, loadRoleplayPromptPreset, type PromptPreset } from './promptPreset';
 import { LiteraryStageTab, LiteraryStageQuickModal } from './LiteraryStageTab';
@@ -1288,6 +1295,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [isScenarioStartModalOpen, setIsScenarioStartModalOpen] = useState(false);
   const [scenarioStartInput, setScenarioStartInput] = useState('');
+  const [scenarioCategory, setScenarioCategory] = useState<ScenarioCategory>('all');
   const [selectedScenarioBareBoneIds, setSelectedScenarioBareBoneIds] = useState<string[]>([]);
   const [isChatInputExpanded, setIsChatInputExpanded] = useState(false);
 
@@ -3121,20 +3129,17 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
   };
 
   const handleTriggerScenarioStart = (customScenario?: string) => {
-    const rawScenario = (customScenario ?? scenarioStartInput).replace(/thế giới\s*(đời thực\s*)?hiện đại/gi, '').trim();
     setIsScenarioStartModalOpen(false);
     setScenarioStartInput('');
 
-    const cleanScenario = rawScenario || 'Khởi tạo phân cảnh thực tại mới mẻ, mở và sống động, sự kiện bất ngờ ập đến';
-    // Tin nhắn gửi vào phân cảnh được giữ nguyên vẹn trên UI để người dùng theo dõi phân cảnh mở đầu
-    const displayMsg = `[SCENARIO START — KHUNG Ý CHÍNH & TỰ DO TOÀN CẦU]:
-Sự kiện cốt lõi: "${cleanScenario}"
-*QUY TẮC MỞ CẢNH PHÓNG TÁC (ĐỘC BẢN & ĐIỆN ẢNH):
-1. CHỈ LẤY KHUNG Ý CHÍNH LÀM ĐIỂM TỰA: Mọi chi tiết còn lại (quốc gia, thành phố quốc tế, không gian, thời tiết, góc nhìn, nhân vật phụ, sự vật) đều ngẫu nhiên hóa và sáng tạo mới 100%.
-2. BỐI CẢNH ĐA DẠNG TOÀN CẦU & ĐẲNG CẤP CARD: Văn phong thuần Việt nhưng sự kiện trải dài khắp thế giới, không ưu tiên quốc gia nào và không mặc định bất kỳ địa danh nào. Nếu đề bài không nêu địa điểm, tự liệt kê ngầm ít nhất 50 quốc gia rồi lấy một theo chỉ số ngẫu nhiên. Khai thác sâu sắc thân thế Card: Tài phiệt/nhà giàu gắn với dạ tiệc thượng lưu, đấu giá cổ vật, du thuyền, penthouse; Vận động viên gắn với đấu trường quốc tế rực lửa; Giới ngầm gắn với safehouse, mật mã ngầm, rượt đuổi. Tránh viết đời thường giản dị, nhạt nhẽo.
-3. YẾU TỐ ĐÁNH ĐỐ & ĐẤU TRÍ (MIND GAMES): Cài cắm toan tính bí mật, bẫy tâm lý hoặc bài toán nan giải cho người chơi ngay từ lượt mở màn; tránh tình huống phẳng lặng hay dễ dãi.
-4. Không chép lại câu từ đề bài; phóng tác độc bản, sống động và giàu kịch tính.*`;
-    handleSendMessage(undefined, displayMsg, cleanScenario, false);
+    const { cleanSeed, displayMessage } = buildLogicalScenarioStartMessage(
+      customScenario ?? scenarioStartInput,
+      {
+        category: scenarioCategory,
+        characterName: activeCharacter?.name,
+      },
+    );
+    handleSendMessage(undefined, displayMessage, cleanSeed, false);
   };
 
   // --- QUẢN LÝ TIN NHẮN: XÓA (DOUBLE CLICK), SỬA, REGENERATE, COPY ---
@@ -8173,48 +8178,79 @@ Sự kiện cốt lõi: "${cleanScenario}"
               </button>
             </div>
 
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-[#6E4253] dark:text-[#E5C5D3] block">
-                Ý tưởng & Khung xương cốt lõi:
-              </label>
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-[#6E4253] dark:text-[#E5C5D3] block">
+                  Ý tưởng & Khung nhân - quả (Tiền đề → Hiện trường → Vướng mắc):
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setScenarioStartInput(
+                      rollLogicalScenarioSeed({
+                        category: scenarioCategory,
+                        characterName: activeCharacter?.name,
+                        characterTitle: activeCharacter?.title,
+                        characterScenario: activeCharacter?.scenario,
+                      }),
+                    )
+                  }
+                  className="px-2.5 py-1 rounded-xl bg-[#FCE7F1] hover:bg-[#F9D5E6] dark:bg-[#4B273A] dark:hover:bg-[#5E3149] border border-[#E895B7] text-[#5C3244] dark:text-[#F7D4E3] text-[11px] font-semibold cursor-pointer transition-colors"
+                >
+                  🎲 Quay kịch bản logic (Random)
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {SCENARIO_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setScenarioCategory(cat.id)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] border cursor-pointer transition-colors ${
+                      scenarioCategory === cat.id
+                        ? 'bg-[#E895B7] text-white border-[#E58BB1] font-semibold'
+                        : 'bg-white dark:bg-[#1C1018] border-[#F5C6DA] dark:border-[#523042] text-[#6E4253] dark:text-[#E5C5D3]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
               <textarea
                 rows={5}
                 value={scenarioStartInput}
                 onChange={(e) => setScenarioStartInput(e.target.value)}
-                placeholder="Dán hoặc nhập sự kiện / khung xương cốt lõi (Ví dụ: Bạn và nhân vật tình cờ chạm mặt trong quán cà phê vào buổi tối mưa rào, một tài liệu mật vô tình bị đánh rơi...)"
+                placeholder="Nhập khung tình huống hoặc bấm 'Quay kịch bản logic' để tạo ngẫu nhiên tiền đề trước - sau có nhân quả..."
                 className="w-full px-3.5 py-2.5 rounded-2xl bg-white dark:bg-[#1C1018] border border-[#F5C6DA] dark:border-[#523042] text-xs leading-relaxed focus:outline-hidden focus:border-[#E58BB1] text-[#5C3A47] dark:text-white placeholder-[#C985A1]"
               />
               <p className="text-[11px] text-[#A87289] dark:text-[#C79EB0] leading-relaxed">
-                AI chỉ lấy <strong>khung ý chính làm điểm tựa</strong>, ngẫu nhiên hóa 100% bối cảnh toàn cầu (không ưu tiên quốc gia nào), khai thác triệt để đẳng cấp trong Card nhân vật và luôn cài cắm yếu tố đấu trí / thử thách nan giải.
+                Tình huống luôn bám <strong>logic trước - sau & nhân - quả</strong>, kết hợp chất liệu thời tiết, công việc, túi tiền, đồ vật và người xung quanh khớp thân thế Card. Để trống rồi bấm <em>Vào ngay ngẫu nhiên</em> nếu muốn AI tự mở cảnh mới hoàn toàn.
               </p>
 
               <div className="pt-1">
                 <span className="text-[11px] font-semibold text-[#8C4E68] dark:text-[#E0B2C7] block mb-1.5">
-                  Mở rộng bối cảnh & Sự kiện đề xuất (chọn nhanh):
+                  Mẫu tình huống logic có sẵn (chọn để chỉnh sửa hoặc chạy ngay):
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {[
-                    'Bí mật chấn động: Vô tình phát hiện góc khuất bệnh hoạn & nỗi ám ảnh lệch lạc giấu kín trong nhà',
-                    'Vỏ bọc hoàn hảo: Đối phương lộ sơ hở danh phận thật sự là kẻ sát nhân nguy hiểm',
-                    'Giao kèo bóng tối: Bê bối bao nuôi ngầm (sugar relationship), tống tiền & rửa tiền triệu đô',
-                    'Dạ tiệc thượng lưu & Đấu giá cổ vật ngầm kín tiếng tại Monaco',
-                    'Safehouse trong mưa tuyết & Rượt đuổi giải mã mật hiệu tại London',
-                    'Penthouse ngắm skyline tuyết rơi & Cuộc đàm phán ngầm tranh quyền đoạt lợi tại New York',
-                  ].map((preset, idx) => (
+                  {LOGICAL_SCENARIO_STARTERS.filter(
+                    (item) => scenarioCategory === 'all' || item.category === scenarioCategory,
+                  ).map((item, idx) => (
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => setScenarioStartInput(preset)}
+                      onClick={() => setScenarioStartInput(item.seed)}
                       className="px-2.5 py-1 text-[11px] rounded-xl bg-[#FFF2F7] dark:bg-[#2A1622] hover:bg-[#FFE3EF] dark:hover:bg-[#3D1E30] border border-[#F5C6DA] dark:border-[#523042] text-[#6E3B50] dark:text-[#F3CBDD] text-left cursor-pointer transition-colors"
                     >
-                      {preset}
+                      {item.label}
                     </button>
                   ))}
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-[#F7D4E3] dark:border-[#4A2C3B]">
+            <div className="flex items-center justify-between pt-2 border-t border-[#F7D4E3] dark:border-[#4A2C3B] gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => setScenarioStartInput('')}
@@ -8222,13 +8258,29 @@ Sự kiện cốt lõi: "${cleanScenario}"
               >
                 Xóa kịch bản
               </button>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setIsScenarioStartModalOpen(false)}
-                  className="px-4 py-2 rounded-2xl border border-[#F5C6DA] dark:border-[#523042] text-xs font-semibold cursor-pointer"
+                  className="px-3.5 py-2 rounded-2xl border border-[#F5C6DA] dark:border-[#523042] text-xs font-semibold cursor-pointer"
                 >
                   Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleTriggerScenarioStart(
+                      rollLogicalScenarioSeed({
+                        category: scenarioCategory,
+                        characterName: activeCharacter?.name,
+                        characterTitle: activeCharacter?.title,
+                        characterScenario: activeCharacter?.scenario,
+                      }),
+                    )
+                  }
+                  className="px-4 py-2 rounded-2xl bg-[#FCE7F1] hover:bg-[#F9D5E6] dark:bg-[#4B273A] dark:hover:bg-[#5E3149] text-[#5C3244] dark:text-[#F7D4E3] border border-[#E895B7] text-xs font-semibold cursor-pointer"
+                >
+                  ⚡ Vào ngay ngẫu nhiên
                 </button>
                 <button
                   type="button"

@@ -3,6 +3,8 @@ import {
   applyRandomizerPrompt,
   buildSceneOpportunity,
   clampRange,
+  LIFE_ASPECT_MODULES,
+  pickLifeAspectsForTurn,
   RANDOM_TAGS,
   resolveTags,
   stripRandomTags,
@@ -57,3 +59,30 @@ assert.equal(injected.split(buildSceneOpportunity(messages)).length, 2);
 assert.ok(injected.indexOf(buildSceneOpportunity(messages)) < injected.indexOf(options.contractMarker));
 assert.equal(injected, applyRandomizerPrompt(prompt, { randomizer: true }, { ...options, messages }));
 assert.ok(!injected.includes('range='));
+
+// 7. 12-dimension life-aspects randomizer: full coverage, filtering, anti-repetition, and zero forbidden words.
+assert.equal(LIFE_ASPECT_MODULES.length, 12);
+const pickedAll = pickLifeAspectsForTurn(messages, [], 2);
+assert.equal(pickedAll.length, 2);
+assert.notEqual(pickedAll[0].id, pickedAll[1].id);
+
+const onlyWeather = LIFE_ASPECT_MODULES.filter((m) => m.id !== 'weather_microclimate').map((m) => m.id);
+const pickedFiltered = pickLifeAspectsForTurn(messages, onlyWeather, 2);
+assert.equal(pickedFiltered.length, 1);
+assert.equal(pickedFiltered[0].id, 'weather_microclimate');
+
+const allDisabled = LIFE_ASPECT_MODULES.map((m) => m.id);
+assert.deepEqual(pickLifeAspectsForTurn(messages, allDisabled, 2), []);
+
+const injectedWithAspects = applyRandomizerPrompt(
+  prompt,
+  { randomizer: true, disabledLifeAspects: onlyWeather },
+  { ...options, messages },
+);
+assert.ok(injectedWithAspects.includes('[Thời tiết & Vi khí hậu]:'));
+for (const mod of LIFE_ASPECT_MODULES) {
+  for (const v of mod.variants) {
+    assert.ok(!v.includes('NPC'), `life aspect variant must not contain NPC: ${mod.id}`);
+    assert.ok(!v.includes('CẤM'), `life aspect variant must not contain CẤM: ${mod.id}`);
+  }
+}

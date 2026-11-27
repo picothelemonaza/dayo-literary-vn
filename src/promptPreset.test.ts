@@ -70,6 +70,7 @@ store.delete(PROMPT_PRESET_KEY);
 assert.deepEqual(loadRoleplayPromptPreset(false, fake), {
   disabledSections: [],
   extraInstructions: '',
+  faithMagnus: true,
   variation: 65,
   randomizer: true,
   bannedWords: true,
@@ -77,20 +78,26 @@ assert.deepEqual(loadRoleplayPromptPreset(false, fake), {
 savePromptPreset({
   disabledSections: ['NHỊP THAY ĐỔI'],
   extraInstructions: 'Giữ nhịp chậm.',
+  faithMagnus: false,
+  interactionStyle: 'stoic',
   sonize: true,
   faithMode: true,
   variation: 0,
   randomizer: false,
   bannedWords: false,
+  disabledLifeAspects: ['weather_microclimate', 'tiny_hobbies'],
 }, fake);
 assert.deepEqual(loadRoleplayPromptPreset(false, fake), {
   disabledSections: ['NHỊP THAY ĐỔI'],
   extraInstructions: 'Giữ nhịp chậm.',
+  faithMagnus: false,
+  interactionStyle: 'stoic',
   sonize: true,
   faithMode: true,
   variation: 0,
   randomizer: false,
   bannedWords: false,
+  disabledLifeAspects: ['weather_microclimate', 'tiny_hobbies'],
 });
 
 console.log('prompt preset tests passed');

@@ -5,6 +5,7 @@ import { resolveRoleplayMode, isRoleplayRequest } from './roleplayContext.js';
 import { applyPromptPreset, sectionIdOf, TOGGLEABLE_SECTIONS } from './src/promptPreset.js';
 import { SONIZE_SECTION } from './src/sonizePrompt.js';
 import { FAITH_MODE_SECTION } from './src/faithModePrompt.js';
+import { buildFaithMagnusPrompt, FAITH_MAGNUS_SECTION } from './src/faithMagnusPrompt.js';
 import { BANNED_WORDS_SECTION, CONTINUITY_SECTION, PRIORITY_SECTION } from './src/rulePatches.js';
 import { findStyleTics } from './src/sentenceRepair.js';
 import { findMetaNarration } from './src/playerAgencyGuard.js';
@@ -151,6 +152,8 @@ assert.ok(!fewShotMatch[0].includes('bị bấm'), 'few-shot prose must avoid tr
 const fullPresetPrompt = applyPromptPreset(prompt, {
   disabledSections: ['GHI CHÚ & ĐỘC THOẠI'],
   extraInstructions: 'Giữ nhịp đối thoại sắc gọn.',
+  faithMagnus: true,
+  interactionStyle: 'dramatic',
   sonize: true,
   faithMode: true,
   priority: true,
@@ -158,6 +161,8 @@ const fullPresetPrompt = applyPromptPreset(prompt, {
   continuity: true,
 });
 assert.ok(!fullPresetPrompt.includes('GHI CHÚ & ĐỘC THOẠI:'));
+assert.ok(fullPresetPrompt.includes(FAITH_MAGNUS_SECTION));
+assert.ok(fullPresetPrompt.includes('TÔNG ĐIỆU KỊCH TÍNH & XUNG ĐỘT'));
 assert.ok(fullPresetPrompt.includes(SONIZE_SECTION));
 assert.ok(fullPresetPrompt.includes(FAITH_MODE_SECTION));
 assert.ok(fullPresetPrompt.includes(PRIORITY_SECTION));
@@ -167,6 +172,10 @@ assert.ok(fullPresetPrompt.trimEnd().endsWith('và môi trường.'));
 assert.ok(!SONIZE_SECTION.includes('khô khốc'), 'Sonize sample must not contradict banned-words list');
 assert.equal(findStyleTics(SONIZE_SECTION).length, 0, 'Sonize sample must have zero style tics');
 assert.equal(findStyleTics(FAITH_MODE_SECTION).length, 0, 'Faith sample must have zero style tics');
+assert.equal(findStyleTics(FAITH_MAGNUS_SECTION).length, 0, 'FaithMagnus section must have zero style tics');
+assert.ok(!FAITH_MAGNUS_SECTION.includes('NPC'), 'FaithMagnus section must not contain NPC');
+assert.ok(!FAITH_MAGNUS_SECTION.includes('CẤM'), 'FaithMagnus section must not contain CẤM');
+assert.equal(buildFaithMagnusPrompt({ enabled: false }), '');
 assert.ok(BANNED_WORDS_SECTION.includes('không... không... mà...'));
 
 // ---------------------------------------------------------------------------

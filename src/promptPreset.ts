@@ -10,9 +10,14 @@ import { workspaceStorage } from './localDb.js';
 
 import { SONIZE_SECTION } from './sonizePrompt.js';
 import { FAITH_MODE_SECTION } from './faithModePrompt.js';
+import {
+  buildFaithMagnusPrompt,
+  isValidInteractionStyle,
+  type InteractionStyleId,
+} from './faithMagnusPrompt.js';
 import { BANNED_WORDS_SECTION, CONTINUITY_SECTION, PRIORITY_SECTION } from './rulePatches.js';
 import { clampVariation } from './variation.js';
-import { clampRange, RANDOM_TAGS } from './randomizer.js';
+import { clampRange, LIFE_ASPECT_MODULES, RANDOM_TAGS } from './randomizer.js';
 
 export interface PromptPreset {
   /** Mục bị tắt, theo id lấy từ tiêu đề mục (vd "GHI CHÚ & ĐỘC THOẠI"). */
@@ -26,6 +31,10 @@ export interface PromptPreset {
    * thay vì dời xuống cuối danh sách tin nhắn. Mặc định tắt.
    */
   faithMode?: boolean;
+  /** Bộ prompt FaithMagnus: tâm lý thực chiến, tương tác đa nhân vật, xưng hô & phòng thủ 3 nấc. */
+  faithMagnus?: boolean;
+  /** Phong cách tương tác nhân vật của FaithMagnus (natural/reserved/dramatic/casual/stoic). */
+  interactionStyle?: InteractionStyleId;
   /** Bậc ưu tiên khi các luật trong prompt đá nhau (rút từ remix: <priority_hierarchy>). */
   priority?: boolean;
   /** Danh sách từ rác cụ thể (rút từ remix: các khối bài trừ văn mẫu). */
@@ -38,6 +47,8 @@ export interface PromptPreset {
   randomizer?: boolean;
   /** Ghi đè `range` cho từng tag quay, vd { region: 300 }. Mặc định dùng bảng range của module. */
   randomRanges?: Record<string, number>;
+  /** Các khía cạnh đời sống bị người chơi tắt khỏi bộ quay Life Randomizer. */
+  disabledLifeAspects?: string[];
   /** Danh sách ghi chú cải thiện văn phong/roleplay từ Stage of Literary (lưu trong IndexedDB). */
   literaryStage?: string[];
 }
@@ -46,6 +57,7 @@ export const EMPTY_PRESET: PromptPreset = { disabledSections: [], extraInstructi
 export const DEFAULT_ROLEPLAY_PRESET: PromptPreset = {
   disabledSections: [],
   extraInstructions: '',
+  faithMagnus: true,
   variation: 65,
   randomizer: true,
   bannedWords: true,
@@ -77,6 +89,8 @@ export function sanitizePreset(input: unknown): PromptPreset {
   // nhưng vẫn giữ nguyên lựa chọn tắt (false / 0) của người dùng khi tải lại tab.
   if (raw.sonize === true) preset.sonize = true;
   if (raw.faithMode === true) preset.faithMode = true;
+  if (typeof raw.faithMagnus === 'boolean') preset.faithMagnus = raw.faithMagnus;
+  if (isValidInteractionStyle(raw.interactionStyle)) preset.interactionStyle = raw.interactionStyle;
   if (raw.priority === true) preset.priority = true;
   if (typeof raw.bannedWords === 'boolean') preset.bannedWords = raw.bannedWords;
   if (raw.continuity === true) preset.continuity = true;
@@ -86,6 +100,19 @@ export function sanitizePreset(input: unknown): PromptPreset {
     preset.variation = variation;
   }
   if (typeof raw.randomizer === 'boolean') preset.randomizer = raw.randomizer;
+  const rawDisabledAspects = (raw as { disabledLifeAspects?: unknown }).disabledLifeAspects;
+  if (Array.isArray(rawDisabledAspects)) {
+    const knownAspects = new Set<string>(LIFE_ASPECT_MODULES.map((m) => m.id));
+    const cleanAspects = [
+      ...new Set(
+        rawDisabledAspects
+          .filter((s): s is string => typeof s === 'string')
+          .map((s) => s.trim())
+          .filter((s) => knownAspects.has(s)),
+      ),
+    ];
+    if (cleanAspects.length > 0) preset.disabledLifeAspects = cleanAspects;
+  }
   const ranges = (raw as { randomRanges?: unknown }).randomRanges;
   if (ranges && typeof ranges === 'object' && !Array.isArray(ranges)) {
     const clean: Record<string, number> = {};
@@ -150,6 +177,7 @@ export function loadRoleplayPromptPreset(
     : defaultVariation;
   return {
     ...base,
+    faithMagnus: base.faithMagnus !== undefined ? base.faithMagnus : true,
     variation: effectiveVariation,
     randomizer: base.randomizer !== undefined ? base.randomizer : true,
     bannedWords: base.bannedWords !== undefined ? base.bannedWords : true,
@@ -218,6 +246,18 @@ export function applyPromptPreset(prompt: string, preset: PromptPreset = EMPTY_P
   }
   if (preset.continuity && contractAt !== -1) {
     body = `${body}\n\n${CONTINUITY_SECTION}`;
+  }
+
+  // FaithMagnus: tâm lý thực chiến, tương tác đa nhân vật & phong cách đối thoại.
+  const faithMagnusBlock =
+    contractAt !== -1
+      ? buildFaithMagnusPrompt({
+          enabled: preset.faithMagnus === true,
+          interactionStyle: preset.interactionStyle,
+        })
+      : '';
+  if (faithMagnusBlock) {
+    body = `${body}\n\n${faithMagnusBlock}`;
   }
 
   // Ghi đè định dạng của Faith đứng sau cùng: nó tuyên bố ưu tiên cao hơn các câu phía trên.
