@@ -137,8 +137,8 @@ export async function fetchRoleplayStream(
     }
   }
 
-  // Luôn định tuyến Gemini hoặc các request không có client API key qua máy chủ proxy /api/roleplay/chat
-  if (provider === 'gemini' || candidateKeys.length === 0) {
+  // Luôn định tuyến Gemini, Headless Agy hoặc các request không có client API key qua máy chủ proxy /api/roleplay/chat
+  if (provider === 'gemini' || provider === 'agy' || candidateKeys.length === 0) {
     return executeProxyFetch(req, signal);
   }
 

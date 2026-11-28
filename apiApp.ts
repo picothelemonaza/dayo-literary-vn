@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { spawn } from 'node:child_process';
 import { GoogleGenAI, Type, HarmCategory, HarmBlockThreshold, ThinkingLevel } from '@google/genai';
 import { buildMasterSystemInstruction, compactBudgetWithReminder, splitOutputContract, weaveTurnReminder } from './systemPromptCore.js';
 import { applyPromptPreset, contractStaysInSystem, CONTRACT_MARKER, sanitizePreset } from './src/promptPreset.js';
@@ -932,6 +933,9 @@ app.use(express.json({ limit: '10mb' }));
       if (provider === 'gemini' && candidateKeys.length === 0 && process.env.GEMINI_API_KEY?.trim()) {
         candidateKeys.push(process.env.GEMINI_API_KEY.trim());
       }
+      if (provider === 'agy' && candidateKeys.length === 0) {
+        candidateKeys.push('agy_local');
+      }
 
       if (candidateKeys.length === 0 && !wantsPreview) {
         res.status(400).json({
@@ -1096,6 +1100,170 @@ app.use(express.json({ limit: '10mb' }));
         usedKey = candidateKeys[kIdx];
 
         try {
+          if (provider === 'agy') {
+            selectedModel = String(aiConfig?.model || 'gemini-4-carbon-medium').replace(/^req\//, '').trim();
+            const effortMatch = selectedModel.toLowerCase().match(/-(minimal|low|medium|high|xhigh|max)$/);
+            const inferredEffort = effortMatch ? (effortMatch[1] === 'minimal' ? 'low' : effortMatch[1]) : undefined;
+            const { baseInstruction, outputContract } = contractStaysInSystem(promptPreset)
+              ? { baseInstruction: effectiveSystemInstruction, outputContract: '' }
+              : splitOutputContract(effectiveSystemInstruction);
+            const agyHistory = weaveTurnReminder(
+              recentMessages.map((m: { role: string; content: string }) => ({
+                role: (m.role === 'model' || m.role === 'assistant') ? 'assistant' : 'user',
+                content: String(m.content || ''),
+              })),
+              !isFreeChat,
+            );
+            const noSkillsDirective =
+              '[LƯU Ý QUAN TRỌNG]: Đây là kịch bản roleplay. Bạn ĐỪNG dùng Agent Skills, KHÔNG gọi bất kỳ tool/function nào, KHÔNG đọc/ghi file và KHÔNG tạo artifact — chỉ trả về nội dung roleplay trực tiếp bằng văn bản.';
+            const historyText = agyHistory
+              .map((m) => `[${m.role === 'assistant' ? 'ASSISTANT' : 'USER'}]\n${m.content}`)
+              .join('\n\n');
+            let agyPrompt = [
+              noSkillsDirective,
+              `[SYSTEM INSTRUCTION]\n${baseInstruction}`,
+              `[CONVERSATION HISTORY]\n${historyText}`,
+              outputContract ? `[OUTPUT CONTRACT]\n${outputContract}` : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n');
+            if (Buffer.byteLength(agyPrompt, 'utf8') > 110000) {
+              agyPrompt = agyPrompt.slice(0, 35000) + '\n\n[...đã lược bớt lịch sử cũ...]\n\n' + agyPrompt.slice(-35000);
+            }
+
+            const agyBin = process.env.AGY_BIN || '/data/data/com.termux/files/home/.local/bin/agy';
+            const args = [
+              '--output-format',
+              'stream-json',
+              '--disable-slash-commands',
+              '--model',
+              selectedModel,
+            ];
+            if (inferredEffort) args.push('--effort', inferredEffort);
+            args.push('--print', agyPrompt);
+
+            if (isStreaming) {
+              res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-cache, no-transform',
+                'Connection': 'keep-alive',
+                'X-Accel-Buffering': 'no',
+              });
+            }
+
+            const agyOutput = await new Promise<string>((resolve, reject) => {
+              const child = spawn(agyBin, args, {
+                cwd: process.cwd(),
+                env: { ...process.env },
+                stdio: ['pipe', 'pipe', 'pipe'],
+              });
+              try { child.stdin.end(); } catch {}
+
+              let stdoutBuf = '';
+              let stderrBuf = '';
+              let fullText = '';
+              let finished = false;
+              const heartbeat = isStreaming
+                ? setInterval(() => {
+                    if (!res.writableEnded) {
+                      try { res.write(`data: ${JSON.stringify({ heartbeat: true })}\n\n`); } catch {}
+                    }
+                  }, 8000)
+                : null;
+
+              const onAbort = () => {
+                if (heartbeat) clearInterval(heartbeat);
+                try { child.kill('SIGTERM'); } catch {}
+              };
+              requestAbortController.signal.addEventListener('abort', onAbort, { once: true });
+
+              const handleLine = (rawLine: string) => {
+                const line = rawLine.trim();
+                if (!line || !line.startsWith('{')) return;
+                let ev: any;
+                try { ev = JSON.parse(line); } catch { return; }
+                if (ev.event === 'step_update' && ev.step_update) {
+                  const su = ev.step_update;
+                  const thoughtDelta = su.thought_delta || su.thinking_delta || (su.step_type === 'thinking' ? su.text_delta : '') || '';
+                  const textDelta = su.step_type !== 'thinking' ? (su.text_delta || '') : '';
+                  if (thoughtDelta && isStreaming && !res.writableEnded) {
+                    res.write(`data: ${JSON.stringify({ thought: thoughtDelta, heartbeat: true })}\n\n`);
+                  }
+                  if (textDelta) {
+                    fullText += textDelta;
+                    if (isStreaming && !res.writableEnded) {
+                      res.write(`data: ${JSON.stringify({ text: textDelta })}\n\n`);
+                    }
+                  }
+                  return;
+                }
+                if (ev.event === 'result' && ev.result) {
+                  finished = true;
+                  if (heartbeat) clearInterval(heartbeat);
+                  if (ev.result.status && ev.result.status !== 'SUCCESS') {
+                    reject(new Error(ev.result.error || `Headless Agy thất bại (${ev.result.status})`));
+                    return;
+                  }
+                  if (!fullText && typeof ev.result.response === 'string' && ev.result.response.trim()) {
+                    fullText = ev.result.response;
+                    if (isStreaming && !res.writableEnded) {
+                      res.write(`data: ${JSON.stringify({ text: fullText })}\n\n`);
+                    }
+                  }
+                  resolve(fullText);
+                }
+              };
+
+              child.stdout.on('data', (chunk: Buffer) => {
+                stdoutBuf += chunk.toString('utf8');
+                const lines = stdoutBuf.split('\n');
+                stdoutBuf = lines.pop() || '';
+                for (const l of lines) handleLine(l);
+              });
+              child.stderr.on('data', (chunk: Buffer) => {
+                stderrBuf += chunk.toString('utf8');
+              });
+              child.on('error', (err) => {
+                if (heartbeat) clearInterval(heartbeat);
+                requestAbortController.signal.removeEventListener('abort', onAbort);
+                if (!finished) reject(err);
+              });
+              child.on('close', (code) => {
+                if (heartbeat) clearInterval(heartbeat);
+                requestAbortController.signal.removeEventListener('abort', onAbort);
+                if (stdoutBuf.trim()) handleLine(stdoutBuf);
+                if (finished || requestAbortController.signal.aborted) {
+                  resolve(fullText);
+                  return;
+                }
+                if (fullText.trim()) {
+                  resolve(fullText);
+                  return;
+                }
+                const cleanErr = stderrBuf
+                  .split('\n')
+                  .filter((l) => l.trim() && !l.includes('Initialized Android local timezone'))
+                  .slice(-4)
+                  .join(' | ');
+                reject(new Error(cleanErr || `Headless Agy thoát với mã ${code}`));
+              });
+            });
+
+            if (isStreaming) {
+              if (!res.writableEnded) {
+                res.write('data: [DONE]\n\n');
+                res.end();
+              }
+              return;
+            }
+            parsed = {
+              reply: stripChapterAndPartMarkers(agyOutput),
+              emotion: 'Tự nhiên',
+              speakerName: charList[0]?.name || 'AI',
+            };
+            break;
+          }
+
           if (provider === 'gemini') {
             selectedModel = resolveGeminiModel(aiConfig?.model);
             const hasNextBackupKey = autoRotate && kIdx < candidateKeys.length - 1;

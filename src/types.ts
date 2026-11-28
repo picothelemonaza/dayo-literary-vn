@@ -1,4 +1,4 @@
-export type ApiProviderType = 'gemini' | 'groq' | 'openrouter' | 'cerebras' | 'stali' | 'apiz' | 'custom_openai';
+export type ApiProviderType = 'gemini' | 'agy' | 'groq' | 'openrouter' | 'cerebras' | 'stali' | 'apiz' | 'custom_openai';
 
 export interface ApiKeyItem {
   id: string;

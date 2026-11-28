@@ -2406,7 +2406,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       // [ĐÃ GỠ THEO YÊU CẦU] Lazy ledger repair: không tự gọi model để trích <story_state> nữa.
       // Thiếu sổ thì lượt đó được giữ nguyên văn, không sửa lại lịch sử.
 
-      if (!activeApiKey && poolKeys.length === 0 && currentProvider !== 'gemini') {
+      if (!activeApiKey && poolKeys.length === 0 && currentProvider !== 'gemini' && currentProvider !== 'agy') {
         setChatError({
           type: 'auth',
           badge: '401 Chưa Cấu Hình API Key',
@@ -3440,7 +3440,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
     effectiveAiConfig.provider = currentProvider;
     effectiveAiConfig.apiKey = activeApiKey;
 
-    if (!activeApiKey && poolKeys.length === 0 && currentProvider !== 'gemini') {
+    if (!activeApiKey && poolKeys.length === 0 && currentProvider !== 'gemini' && currentProvider !== 'agy') {
       setChatError({
         type: 'auth',
         badge: '401 Chưa Cấu Hình API Key',
@@ -6600,7 +6600,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
                     <div>
                       {(() => {
-                        const isStaliOrLarge = userProfile.aiConfig.provider === 'stali' || userProfile.aiConfig.provider === 'apiz' || userProfile.aiConfig.provider === 'gemini' || userProfile.aiConfig.provider === 'openrouter' || userProfile.aiConfig.provider === 'custom_openai';
+                        const isStaliOrLarge = userProfile.aiConfig.provider === 'stali' || userProfile.aiConfig.provider === 'apiz' || userProfile.aiConfig.provider === 'gemini' || userProfile.aiConfig.provider === 'agy' || userProfile.aiConfig.provider === 'openrouter' || userProfile.aiConfig.provider === 'custom_openai';
                         const maxTokensUpperLimit = isStaliOrLarge ? 128000 : 64000;
                         return (
                           <>
@@ -7242,7 +7242,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
 
                     <div>
                       {(() => {
-                        const isStaliOrLarge = userProfile.aiConfig.provider === 'stali' || userProfile.aiConfig.provider === 'apiz' || userProfile.aiConfig.provider === 'gemini' || userProfile.aiConfig.provider === 'openrouter' || userProfile.aiConfig.provider === 'custom_openai';
+                        const isStaliOrLarge = userProfile.aiConfig.provider === 'stali' || userProfile.aiConfig.provider === 'apiz' || userProfile.aiConfig.provider === 'gemini' || userProfile.aiConfig.provider === 'agy' || userProfile.aiConfig.provider === 'openrouter' || userProfile.aiConfig.provider === 'custom_openai';
                         const maxTokensUpperLimit = isStaliOrLarge ? 128000 : 64000;
                         return (
                           <>
