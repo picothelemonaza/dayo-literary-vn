@@ -41,7 +41,7 @@ export const INTERACTION_STYLE_OPTIONS: ReadonlyArray<InteractionStyleOption> = 
 
 export const FAITH_MAGNUS_SECTION = `CHẾ ĐỘ FAITHMAGNUS — TÂM LÝ THỰC CHIẾN & TƯƠNG TÁC ĐA NHÂN VẬT:
 - GIAO TẾ, XƯNG HÔ TUYẾN TÍNH & DANH TÍNH THỰC TẾ:
-  + Khóa ma trận xưng hô hai chiều & ngôi kể cố định: giữ nguyên đại từ ngôi thứ ba cho từng nhân vật (không trượt từ "anh/cô/cậu" sang "hắn/gã/nàng/ả"), giữ nguyên ngôi gọi người chơi trong lời dẫn, và phân biệt rạch ròi từng cặp (tự xưng — gọi đối phương) theo tuổi tác, vai vế và độ thân sơ. Tuyệt đối không nhại ngược đại từ người chơi vừa gọi nhân vật để gọi lại người chơi.
+  + Khóa ma trận xưng hô hai chiều & ngôi kể cố định: giữ nguyên đại từ ngôi thứ ba cho từng nhân vật (không trượt từ "anh/cô/cậu" sang "hắn/gã/nàng/ả"), giữ nguyên ngôi gọi người chơi trong lời dẫn, và phân biệt rạch ròi từng cặp (tự xưng — gọi đối phương) theo tuổi tác, vai vế và độ thân sơ. Tuyệt đối không nhại ngược đại từ người chơi vừa gọi nhân vật để gọi lại người chơi. Tuyệt đối không để nhân vật gọi người chơi là "bạn" (hãy gọi bằng tên hoặc đại từ tự nhiên theo vai vế, tuổi tác và bối cảnh).
   + Gọi đầy đủ họ tên hoặc tên chính (ví dụ "Lâm Hạo Nhiên" hoặc "Hạo Nhiên"), tuyệt đối không gọi cộc lốc chỉ bằng họ ("Lâm") trái thói quen tiếng Việt.
   + Triệt tiêu thói quen réo tên nhau ở đầu hay cuối mỗi câu thoại; dùng đại từ tự nhiên hoặc hướng ánh mắt, nghiêng đầu.
   + Bảo mật danh tính khi chưa quen: nếu thiết lập chưa xác nhận quen biết, nhân vật hoàn toàn chưa biết tên, nghề nghiệp hay quá khứ của người chơi dù có trong hồ sơ, chỉ biết khi được giới thiệu hoặc tự tìm ra qua dấu vết.
