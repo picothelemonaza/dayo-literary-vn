@@ -4871,7 +4871,7 @@ function WorkspaceApp({ initialAccessSession, onLocked }: {
       category: charForm.category.trim().slice(0, 40) || 'Đời thường',
       personality: charForm.personality.trim().slice(0, 1000) || promptText.slice(0, 800),
       scenario: charForm.scenario.trim().slice(0, 1500),
-      firstMessage: charForm.firstMessage.trim().slice(0, 1500) || '*Lặng lẽ nhìn bạn, chờ đợi phản ứng tiếp theo.*',
+      firstMessage: charForm.firstMessage.trim().slice(0, 1500) || '*Lặng lẽ nhìn sang, chờ đợi phản ứng tiếp theo.*',
       exampleDialogue,
       postHistoryInstructions: (charForm.postHistoryInstructions || '').trim().slice(0, 4000),
       lore: (charForm.lore || '').trim().slice(0, 8000),

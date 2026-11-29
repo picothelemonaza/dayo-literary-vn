@@ -304,7 +304,7 @@ function parseJsonFromText(rawText: string, fallbackCharName: string) {
   }
 
   return {
-    reply: stripChapterAndPartMarkers(rawText) || '*Khẽ nghiêng đầu nhìn bạn.*',
+    reply: stripChapterAndPartMarkers(rawText) || '*Khẽ nghiêng đầu nhìn sang.*',
     emotion: 'Tự nhiên',
     speakerName: fallbackCharName,
   };

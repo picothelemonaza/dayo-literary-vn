@@ -232,7 +232,7 @@ function detectCharacterNarratorPronoun(unquotedReplies: string[], charName: str
 }
 
 function detectPlayerNarratorRef(unquotedReplies: string[], personaName?: string): string | undefined {
-  const candidates = ['bạn', 'cậu', 'cô', 'anh', 'em'];
+  const candidates = ['cậu', 'cô', 'anh', 'em'];
   const counts = new Map<string, number>();
   for (const text of unquotedReplies.slice(0, 3)) {
     for (const p of candidates) {
@@ -383,7 +383,7 @@ export function buildPronounLockBlock(
   if (cleanLock) {
     lines.push(`- Khóa xưng hô cố định do người chơi đặt: ${cleanLock}`);
   }
-  if (snapshot.playerNarratorRef) {
+  if (snapshot.playerNarratorRef && snapshot.playerNarratorRef.toLowerCase() !== 'bạn') {
     lines.push(`- Ngôi kể dành cho người chơi: giữ đồng nhất "${snapshot.playerNarratorRef}" trong mọi đoạn trần thuật.`);
   }
   for (const item of snapshot.narratorByChar) {
@@ -394,10 +394,14 @@ export function buildPronounLockBlock(
     const a = snapshot.playerToChar.address ? `gọi "${snapshot.playerToChar.address}"` : '';
     lines.push(`- Chiều Người chơi -> Nhân vật: ${[s, a].filter(Boolean).join(', ')}.`);
   }
-  if (snapshot.charToPlayer?.self || snapshot.charToPlayer?.address) {
+  const safeCharToPlayerAddress =
+    snapshot.charToPlayer?.address && snapshot.charToPlayer.address.toLowerCase() !== 'bạn'
+      ? snapshot.charToPlayer.address
+      : undefined;
+  if (snapshot.charToPlayer?.self || safeCharToPlayerAddress) {
     const who = snapshot.charToPlayer.charName || 'Nhân vật';
     const s = snapshot.charToPlayer.self ? `tự xưng "${snapshot.charToPlayer.self}"` : '';
-    const a = snapshot.charToPlayer.address ? `gọi người chơi "${snapshot.charToPlayer.address}"` : '';
+    const a = safeCharToPlayerAddress ? `gọi người chơi "${safeCharToPlayerAddress}"` : '';
     lines.push(`- Chiều ${who} -> Người chơi: giữ đồng nhất ${[s, a].filter(Boolean).join(', ')}.`);
   }
   for (const entry of snapshot.ledgerEntries) {
@@ -436,7 +440,11 @@ export function applyPronounContinuityPrompt(
   });
 
   const block = buildPronounLockBlock(snapshot, options.pronounLock);
-  if (!block) return text;
+  const noBanRule =
+    '- Tuyệt đối không để nhân vật hay lời dẫn gọi người chơi là "bạn" (hãy gọi bằng tên hoặc đại từ tự nhiên theo vai vế, tuổi tác và bối cảnh).';
+  const finalBlock = block
+    ? `${block}\n${noBanRule}`
+    : `KHÓA ĐỒNG NHẤT XƯNG HÔ & NGÔI KỂ (áp dụng xuyên suốt mọi đoạn dẫn và mọi lượt thoại):\n${noBanRule}`;
 
-  return `${text.slice(0, at)}\n\n${block}${text.slice(at)}`;
+  return `${text.slice(0, at)}\n\n${finalBlock}${text.slice(at)}`;
 }
